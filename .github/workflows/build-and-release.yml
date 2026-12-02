@@ -19,6 +19,15 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: Native macOS host for the universal build and tests
+        type: choice
+        default: macos-15-intel
+        options: [macos-15-intel, macos-15, macos-26]
+      release_tag:
+        description: Optional release tag to verify before tagging (for example v0.1.0-dev.4)
+        type: string
 
 permissions:
   contents: read
@@ -30,6 +39,7 @@ concurrency:
 env:
   PYTHONDONTWRITEBYTECODE: '1'
   CTEST_OUTPUT_ON_FAILURE: '1'
+  TPMX_RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
 
 jobs:
   linux:
@@ -44,6 +54,7 @@ jobs:
       - name: Configure (static, warnings are errors)
         run: >-
           cmake -S . -B build/ci -DCMAKE_BUILD_TYPE=Release -DTPMX_WERROR=ON
+          "-DTPMX_RELEASE_TAG=$TPMX_RELEASE_TAG"
           -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
           "-DCMAKE_EXE_LINKER_FLAGS=-static -s"
       - name: Build
@@ -90,6 +101,7 @@ jobs:
       - name: Configure (x64, static runtime, warnings are errors)
         run: >-
           cmake -S . -B build/ci -G "Visual Studio 17 2022" -A x64 -DTPMX_WERROR=ON
+          "-DTPMX_RELEASE_TAG=$TPMX_RELEASE_TAG"
           -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
       - name: Build
         run: cmake --build build/ci --config Release --parallel
@@ -136,7 +148,7 @@ jobs:
 
   macos:
     name: macOS (universal)
-    runs-on: macos-15
+    runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -146,6 +158,7 @@ jobs:
       - name: Configure (arm64 + x86_64, macOS 10.15+, warnings are errors)
         run: >-
           cmake -S . -B build/ci -DCMAKE_BUILD_TYPE=Release -DTPMX_WERROR=ON
+          "-DTPMX_RELEASE_TAG=$TPMX_RELEASE_TAG"
           "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15
       - name: Build
         run: cmake --build build/ci --parallel
@@ -158,10 +171,13 @@ jobs:
             otool -arch "$arch" -l build/ci/tpmextractor | grep -A4 -E 'LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX' | grep -E 'minos|version' || true
           done
           codesign -dv --arch arm64 build/ci/tpmextractor 2>&1 || true
-      - name: Test (arm64; synthetic fixtures only)
-        run: ctest --test-dir build/ci
+      - name: Test the host architecture (synthetic fixtures only)
+        run: |
+          echo "Testing the $(uname -m) slice on this Mac"
+          ctest --test-dir build/ci
       # The x86_64 slice is what Intel Macs run: its tests, under Rosetta 2 when the runner has it.
       - name: Test the x86_64 slice under Rosetta 2
+        if: runner.arch == 'ARM64'
         run: |
           if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
             echo "::notice::Rosetta 2 is not installed on this runner: the x86_64 slice was built but not run"

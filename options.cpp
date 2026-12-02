@@ -13,7 +13,10 @@
 
 namespace tpmx {
 
-const char* const kForkVersion = "0.1.0-dev (fork of bahstrike/TPMExtractor 2cc75d6)";
+#ifndef TPMX_FORK_VERSION
+#define TPMX_FORK_VERSION "0.1.0-dev"
+#endif
+const char* const kForkVersion = TPMX_FORK_VERSION " (fork of bahstrike/TPMExtractor 2cc75d6)";
 
 namespace {
 
