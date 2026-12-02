@@ -49,7 +49,7 @@ markers are written next to it as text.
 
 `tpmextractor InstallDiscPath DumpDirPath`
 
-On Windows, extract the complete ZIP, open PowerShell in the extracted folder, and replace `H:` with your disc drive or the path to your installed game.
+On Windows, extract the complete ZIP, open PowerShell in the extracted folder, and replace `H:\` with your disc drive or the path to your installed game.
 
 ```powershell
 .\tpmextractor.exe --help

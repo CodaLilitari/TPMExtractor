@@ -3337,7 +3337,7 @@ def sound_printable(b):
 
 def imc_map_lines(events, hb, data_bytes, rate, ch, label):
     fb = 2 * ch
-    out = ['# iMUSE map of %s, written by TPMExtractor' % sound_printable(label),
+    out = ['# iMUSE map of %s, written by TPMExtractor (fork)' % sound_printable(label),
            '# Positions are frames of the audio: (byte position in the decoded stream - header bytes) / frame bytes.',
            'format\tframes=%d\trate=%d\tchannels=%d\tbits=16\tframe_bytes=%d\theader_bytes=%d'
            % (data_bytes // fb, rate, ch, fb, hb),
@@ -3719,7 +3719,7 @@ def imuse_model(data, label):
     def resolve(key):
         return -1 if not key or key not in keys else keys.index(key)
     unmatched = sum(1 for r in states + seqs if r[0] and resolve(r[0]) < 0)
-    out = ['# iMUSE music tables of %s, written by TPMExtractor' % sound_printable(label),
+    out = ['# iMUSE music tables of %s, written by TPMExtractor (fork)' % sound_printable(label),
            '# states: %d records at file offset 0x%X (address 0x%X)' % (len(states), st, addr(st)),
            '# sequences: %d records at file offset 0x%X (address 0x%X)' % (len(seqs), sq, addr(sq)),
            '# files: %d records at file offset 0x%X (address 0x%X)' % (len(files), f_at, addr(f_at)),
