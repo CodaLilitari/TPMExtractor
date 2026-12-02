@@ -10,6 +10,7 @@
 
 #include "platform.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -33,7 +34,7 @@ void mutate_and_run(const std::vector<uint8_t>& base, std::mt19937& rng, int mut
 {
     run(base);
     for (int k = 1; k <= truncations && !base.empty(); k++)
-        run(std::vector<uint8_t>(base.begin(), base.begin() + (long)(base.size() * k / (truncations + 1))));
+        run(std::vector<uint8_t>(base.begin(), base.begin() + (std::ptrdiff_t)(base.size() * k / (truncations + 1))));
     static const uint32_t extremes[] = {0, 1, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0xFFFF, 0x10000, 0x100};
     for (int i = 0; i < mutations; i++) {
         std::vector<uint8_t> m = base;
@@ -41,11 +42,11 @@ void mutate_and_run(const std::vector<uint8_t>& base, std::mt19937& rng, int mut
         for (int e = 0; e < edits; e++) {
             const uint32_t what = rng() % 4;
             if (m.empty() || what == 0) {
-                m.insert(m.begin() + (long)(m.empty() ? 0 : rng() % m.size()), (uint8_t)rng());
+                m.insert(m.begin() + (std::ptrdiff_t)(m.empty() ? 0 : rng() % m.size()), (uint8_t)rng());
             } else if (what == 1) {
                 m[rng() % m.size()] = (uint8_t)rng();
             } else if (what == 2 && m.size() > 1) {
-                m.erase(m.begin() + (long)(rng() % m.size()));
+                m.erase(m.begin() + (std::ptrdiff_t)(rng() % m.size()));
             } else if (m.size() >= 4) {
                 const size_t at = (rng() % (m.size() - 3)) & ~(size_t)3;
                 const uint32_t v = extremes[rng() % (sizeof extremes / sizeof *extremes)];

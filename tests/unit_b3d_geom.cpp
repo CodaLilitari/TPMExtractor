@@ -17,11 +17,15 @@
 #include "b3d.h"
 #include "b3d_geom.h"
 #include "binreader.h"
+#include "log.h"
+#include "options.h"
+#include "platform.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -526,6 +530,10 @@ void test_damaged()
         {"header vertex count", h + kB3dHdrNumVertices, 4, 10, (long long)L.gvrt},
         {"texture over 65,536 texels", L.tex + h, 4, 65536, (long long)(L.tex + h)},
         {"texture pixels past the section", L.tex + h, 4, 300, (long long)(L.tex + h)},
+        {"texture palette out of range", L.tex + h + 8, 4, 1, (long long)(L.tex + h + 8)},
+        {"texture palette negative", L.tex + h + 8, 4, 0xFFFFFFFFu, (long long)(L.tex + h + 8)},
+        {"header texture count over limit", h + kB3dHdrNumTextures, 4, (uint32_t)(kB3dMaxTextures + 1),
+         (long long)(h + kB3dHdrNumTextures)},
         {"version 294", h + kB3dHdrVersion, 4, 294, (long long)h},
         {"version 277", h + kB3dHdrVersion, 4, 277, (long long)h},
         {"GVRT record size", h + kB3dHdrVertexSize, 4, 16, (long long)(h + kB3dHdrVertexSize)},
@@ -564,6 +572,125 @@ void test_damaged()
     check(error_offset(std::vector<uint8_t>()) == 0, "empty");
 }
 
+std::string fresh_folder(const char* name)
+{
+    const char* tmp = std::getenv("TPMX_TEST_TMP");
+    if (!tmp || !*tmp)
+        return std::string();
+    if (!platform::make_dirs(tmp))
+        return std::string();
+    for (int n = 0; n < 100000; n++) {
+        const std::string d = platform::path_join(tmp, std::string(name) + "_" + std::to_string(n));
+        if (platform::make_dir(d) == platform::MkdirResult::Created)
+            return d;
+    }
+    return std::string();
+}
+
+void test_process_b3d()
+{
+    const std::string dir = fresh_folder("unit_b3d_geom");
+    if (dir.empty())
+        return;
+
+    const int saved = log::verbosity();
+    log::set_verbosity(-2);
+
+    Bytes pals;
+    pals.b.assign(kB3dPaletteSize, 0x40);
+    auto make_head = [](uint32_t num_tex) {
+        Bytes head;
+        head.b.assign(kB3dHeaderBodySize, 0);
+        head.put32(kB3dHdrVersion, kB3dVersion);
+        head.put32(kB3dHdrNumPalettes, 1);
+        head.put32(kB3dHdrNumTextures, num_tex);
+        head.put32(kB3dHdrCompressed, 0);
+        return head.b;
+    };
+
+    Options opts;
+    opts.geometry = GeometryMode::None;
+
+    // 1. B3D_TEX placed after B3D_END1 (editor part) must not be treated as a game section.
+    {
+        Bytes tex;
+        tex.u32(1);
+        tex.u32(1);
+        tex.u32(0);
+        tex.u32(0);
+        tex.u8(1);
+        Bytes img;
+        section(img, "B3D FILE", make_head(1));
+        section(img, "B3D_PALS", pals.b);
+        section(img, "B3D_END1", {});
+        section(img, "B3D_TEX ", tex.b);
+        const std::string b3d = platform::path_join(dir, "after_end1.b3d");
+        const std::string out = platform::path_join(dir, "out_after_end1");
+        check(platform::make_dir(out) == platform::MkdirResult::Created, "mkdir out_after_end1");
+        check(platform::write_file(b3d, img.b), "write after_end1.b3d");
+        check(!process_b3d(b3d, out, opts), "B3D_TEX after B3D_END1 fails");
+        check(!platform::exists(platform::path_join(out, "after_end1/0.bmp")),
+              "B3D_TEX after B3D_END1 writes no BMP");
+    }
+
+    // 2. kB3dMaxTextures + 1 textures: fails at the limit, writes 0..1023, and emits only the
+    //    >64 game-limit warning (no misleading header-vs-section count warning).
+    {
+        const uint32_t total = (uint32_t)kB3dMaxTextures + 1;
+        Bytes tex;
+        for (uint32_t i = 0; i < total; i++) {
+            tex.u32(1);
+            tex.u32(1);
+            tex.u32(0);
+            tex.u32(0);
+            tex.u8((uint8_t)(i & 0xFF));
+        }
+        Bytes img;
+        section(img, "B3D FILE", make_head(total));
+        section(img, "B3D_PALS", pals.b);
+        section(img, "B3D_TEX ", tex.b);
+        section(img, "B3D_END1", {});
+        const std::string b3d = platform::path_join(dir, "many.b3d");
+        const std::string out = platform::path_join(dir, "out_many");
+        check(platform::make_dir(out) == platform::MkdirResult::Created, "mkdir out_many");
+        check(platform::write_file(b3d, img.b), "write many.b3d");
+        log::reset_counts();
+        check(!process_b3d(b3d, out, opts), "1025 textures fails at kB3dMaxTextures");
+        check(platform::is_file(platform::path_join(out, "many/0.bmp")), "0.bmp written");
+        check(platform::is_file(platform::path_join(out, "many/1023.bmp")), "1023.bmp written");
+        check(!platform::exists(platform::path_join(out, "many/1024.bmp")), "1024.bmp not written");
+        check(log::warning_count() == 1, "1025 textures: only the >64 warning, no count mismatch warning");
+    }
+
+    // 3. Truncated texture record inside B3D_TEX (64 valid + truncated 65th): fails with 0 warnings
+    //    (no misleading header-vs-section count warning when read_textures stopped early).
+    {
+        Bytes tex;
+        for (int i = 0; i < kB3dGameMaxTextures; i++) {
+            tex.u32(1);
+            tex.u32(1);
+            tex.u32(0);
+            tex.u32(0);
+            tex.u8(1);
+        }
+        tex.u32(2);  // truncated 65th texture header
+        Bytes img;
+        section(img, "B3D FILE", make_head((uint32_t)(kB3dGameMaxTextures + 1)));
+        section(img, "B3D_PALS", pals.b);
+        section(img, "B3D_TEX ", tex.b);
+        section(img, "B3D_END1", {});
+        const std::string b3d = platform::path_join(dir, "shorttex.b3d");
+        const std::string out = platform::path_join(dir, "out_shorttex");
+        check(platform::make_dir(out) == platform::MkdirResult::Created, "mkdir out_shorttex");
+        check(platform::write_file(b3d, img.b), "write shorttex.b3d");
+        log::reset_counts();
+        check(!process_b3d(b3d, out, opts), "truncated 65th texture fails");
+        check(log::warning_count() == 0, "truncated 65th texture: no header-vs-section warning");
+    }
+
+    log::set_verbosity(saved);
+}
+
 } // namespace
 
 int main()
@@ -573,6 +700,7 @@ int main()
     test_level();
     test_obj_names();
     test_damaged();
+    test_process_b3d();
     std::printf("unit_b3d_geom: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

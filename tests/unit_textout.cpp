@@ -588,8 +588,12 @@ void test_table()
     expect(tpmx::format("%s|%10s|%-10s|%.2s|%%|%c|", "abc", "abc", "abc", "abc", 'x'), "abc|       abc|abc       |ab|%|x|",
            "strings");
     expect(tpmx::format("%*d|%-*d|%.*f", 6, 42, 6, 42, 3, 3.14159), "    42|42    |3.142", "star widths");
-    expect(tpmx::format("%lld|%llu|%zu", (long long)-5, (unsigned long long)18446744073709551615ULL, (size_t)42),
-           "-5|18446744073709551615|42", "length modifiers");
+    expect(tpmx::format("%*d|", -6, 42), "42    |", "negative star width");
+    expect(tpmx::format("%lld|%llu|%zu|%tu|%tx", (long long)-5, (unsigned long long)18446744073709551615ULL,
+                        (size_t)42, (std::ptrdiff_t)42, (std::ptrdiff_t)0xab),
+           "-5|18446744073709551615|42|42|ab", "length modifiers");
+    expect(tpmx::format("%tx", (std::ptrdiff_t)-1), std::string(sizeof(std::ptrdiff_t) * 2, 'f').c_str(),
+           "ptrdiff_t unsigned hex width");
     expect(tpmx::format("face[%d]: d5=0x%08X, norm=(%f/%f/%f)\n", 3, 0xCDCDCDCDu, 0.5, -0.25, 1.0),
            "face[3]: d5=0xCDCDCDCD, norm=(0.500000/-0.250000/1.000000)\n", "a debug dump line");
     expect(tpmx::format_fixed(0.1f, 6), "0.100000", "format_fixed");

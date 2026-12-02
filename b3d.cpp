@@ -364,12 +364,20 @@ bool default_textures(const std::vector<uint8_t>& dec, const std::string& name, 
 
     const B3dWalk walk = b3d_walk_sections(dec.data(), dec.size());
     bool game_part = true;
+    const B3dSection* pals = nullptr;
+    const B3dSection* tex = nullptr;
     for (const B3dSection& s : walk.sections) {
         log::debug("%s: section \"%s\" at 0x%llX, size %u, extent %llu\n", name.c_str(), s.tag.c_str(),
                    (unsigned long long)s.offset, s.size_field, (unsigned long long)s.extent);
-        if (game_part && !is_game_tag(s.tag))
-            log::warn_at(name, s.offset, "unknown section \"%s\" (%u bytes) skipped, as the game skips it\n",
-                         s.tag.c_str(), s.size_field);
+        if (game_part) {
+            if (!is_game_tag(s.tag))
+                log::warn_at(name, s.offset, "unknown section \"%s\" (%u bytes) skipped, as the game skips it\n",
+                             s.tag.c_str(), s.size_field);
+            if (!pals && s.tag == kTagPals)
+                pals = &s;
+            if (!tex && s.tag == kTagTex)
+                tex = &s;
+        }
         if (s.tag == kTagEnd1)
             game_part = false;
     }
@@ -381,8 +389,6 @@ bool default_textures(const std::vector<uint8_t>& dec, const std::string& name, 
                      walk.problem.c_str());
     }
 
-    const B3dSection* pals = walk.find(kTagPals);
-    const B3dSection* tex = walk.find(kTagTex);
     B3dSection found_pals, found_tex;
     bool pals_clipped = false, tex_clipped = false;
     if (!walk.game_part_complete) {
@@ -432,7 +438,7 @@ bool default_textures(const std::vector<uint8_t>& dec, const std::string& name, 
         ok = false;
     if (pals_clipped || tex_clipped)
         ok = false;
-    if (header_textures != (uint32_t)count.read)
+    if (!tex_clipped && r.at_end() && header_textures != (uint32_t)count.read)
         log::warn_at(name, kB3dSectionHeaderSize + kB3dHdrNumTextures,
                      "the header counts %u textures, B3D_TEX holds %d\n", header_textures, count.read);
     if (count.read > kB3dGameMaxTextures)

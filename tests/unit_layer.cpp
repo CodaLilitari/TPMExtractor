@@ -22,6 +22,12 @@
 #include <random>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 using namespace tpmx;
 
@@ -135,7 +141,26 @@ static void test_platform(const std::string& dir)
     CHECK(base_name("a/b/c.txt") == "c.txt");
     CHECK(dir_name("a/b/c.txt") == "a/b");
     CHECK(dir_name("/x") == "/");
+    CHECK(dir_name("/") == "/");
     CHECK(dir_name("x") == "");
+#ifdef _WIN32
+    CHECK(dir_name("C:/foo") == "C:/");
+    CHECK(dir_name("C:/") == "C:/");
+    CHECK(dir_name("C:///") == "C:/");
+    CHECK(dir_name("C:\\foo") == "C:\\");
+    CHECK(dir_name("C:\\") == "C:\\");
+    CHECK(dir_name("C:foo") == "C:");
+    CHECK(dir_name("C:") == "C:");
+    CHECK(dir_name("\\foo") == "\\");
+    CHECK(dir_name("\\\\srv\\share\\dir") == "\\\\srv\\share\\");
+    CHECK(dir_name("\\\\srv\\share\\") == "\\\\srv\\share\\");
+    CHECK(dir_name("\\\\srv\\share") == "\\\\srv\\share");
+    CHECK(dir_name("\\\\srv\\share\\a\\b") == "\\\\srv\\share\\a");
+    CHECK(base_name("C:foo") == "foo");
+    CHECK(base_name("C:/") == "");
+    CHECK(base_name("\\\\srv\\share") == "");
+    CHECK(base_name("\\\\srv\\share\\leaf") == "leaf");
+#endif
     CHECK(iequals_ascii("Box.MAT", "box.mat") && !iequals_ascii("box", "boxx"));
     CHECK(glob_match_ci("*.baf", "box.BAF"));
     CHECK(!glob_match_ci("*.baf", "box.bafx"));
@@ -183,6 +208,28 @@ static void test_platform(const std::string& dir)
     CHECK(resolved(resolve_ci(dir, "LVL\\new.txt"), path_join(dir, "LVL/new.txt"), path_join(dir, "Lvl/new.txt")));
     CHECK(resolved(find_ci(path_join(d1, "Box.Mat")), path_join(d1, "Box.Mat"), path_join(d1, "BOX.MAT")));
     CHECK(find_ci(path_join(d1, "none.mat")) == path_join(d1, "none.mat"));
+#ifdef _WIN32
+    // resolve_ci("X:", comp) scans drive root X:/, never X:'s current working directory;
+    // find_ci("X:comp") resolves relative to X:'s current working directory.
+    if (dir.size() >= 2 && dir[1] == ':' &&
+        ((dir[0] >= 'A' && dir[0] <= 'Z') || (dir[0] >= 'a' && dir[0] <= 'z'))) {
+        const std::string drive = dir.substr(0, 2);
+        const std::string cwd_dir = path_join(dir, "drive_cwd");
+        CHECK(make_dir(cwd_dir) == MkdirResult::Created);
+        const std::string unique = "tpmx_cwd_only_9f3c7e.txt";
+        const std::string unique_up = "TPMX_CWD_ONLY_9F3C7E.TXT";
+        CHECK(write_file(path_join(cwd_dir, unique), "z", 1));
+        const DWORD saved_len = GetCurrentDirectoryA(0, nullptr);
+        if (saved_len > 0) {
+            std::vector<char> saved_cwd((size_t)saved_len, '\0');
+            if (GetCurrentDirectoryA(saved_len, saved_cwd.data()) > 0 && SetCurrentDirectoryA(cwd_dir.c_str())) {
+                CHECK(resolve_ci(drive, unique_up) == drive + "/" + unique_up);
+                CHECK(is_file(find_ci(drive + unique_up)));
+                SetCurrentDirectoryA(saved_cwd.data());
+            }
+        }
+    }
+#endif
     CHECK(is_file(path_join(d1, "BOX.MAT")) && !is_dir(path_join(d1, "BOX.MAT")));
     uint64_t sz = 0;
     CHECK(file_size(path_join(d1, "BOX.MAT"), sz) && sz == 1);
@@ -268,6 +315,21 @@ static void test_binreader()
     CHECK(threw);
     BinReader empty(nullptr, 99, "e");
     CHECK(empty.size() == 0 && empty.at_end());
+    CHECK(empty.peek_tag(""));
+    CHECK(!empty.peek_tag("a"));
+#if SIZE_MAX > 0xFFFFFFFFu
+    {
+        const uint8_t huge[] = {0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0};
+        BinReader c4(huge, sizeof huge, "c");
+        threw = false;
+        try {
+            c4.count("items", 0xFFFFFFFFu, (size_t)1 << 33);
+        } catch (const ParseError& e) {
+            threw = e.offset() == 0;
+        }
+        CHECK(threw);
+    }
+#endif
 }
 
 static void test_textwriter(const std::string& dir)
@@ -302,6 +364,8 @@ static void test_textwriter(const std::string& dir)
         CHECK(!w.close());
     }
     CHECK(format("%s|%5.2f|%-4d|%04X|%%", "box", 3.14159, 7, 0xAB) == "box| 3.14|7   |00AB|%");
+    const char* const big_prec = "%.99999999999s";
+    CHECK(format(big_prec, "hi") == "hi");
     CHECK(format_fixed(0.1f, 6) == "0.100000");
     CHECK(format_fixed(-0.0000004, 6) == "-0.000000");
     CHECK(format_fixed(2.5, 0) == "2" && format_fixed(3.5, 0) == "4");
@@ -400,6 +464,10 @@ static void test_options()
           !p.opts.mat16 && !p.opts.bmp && !p.opts.debug_dumps);
     CHECK(parse({"-vv"}, p, err) && p.opts.verbose == 2);
     CHECK(parse({"-q"}, p, err) && p.opts.verbose == -1);
+    CHECK(parse({"-q", "-v"}, p, err) && p.opts.verbose == 1);
+    CHECK(parse({"-q", "-vv"}, p, err) && p.opts.verbose == 2);
+    CHECK(parse({"-q", "--verbose"}, p, err) && p.opts.verbose == 1);
+    CHECK(parse({"-v", "-q"}, p, err) && p.opts.verbose == -1);
     CHECK(parse({"--", "-disc", "--dump"}, p, err) && p.positional.size() == 2 && p.positional[0] == "-disc");
     CHECK(!parse({"--frobnicate"}, p, err) && err.find("--frobnicate") != std::string::npos);
     CHECK(!parse({"--legacy=1"}, p, err));
@@ -437,6 +505,28 @@ static void test_image_jk(const std::string& dir)
           lc.palette.c[9] == g.c[9] && lc.tint[0] == 0.0f);
 }
 
+// Simulate the second staging file disappearing before publication. This exercises rollback
+// after the first rename, both with and without an earlier version of the first output.
+static void test_file_pair_rollback(const std::string& dir)
+{
+    const std::string first = platform::path_join(dir, "paired-a");
+    const std::string second = platform::path_join(dir, "paired-b");
+    std::string err;
+    auto missing_second = [](const std::string& a, const std::string&, std::string& why) {
+        return platform::write_file(a, "new first", 9, &why);
+    };
+    CHECK(!platform::write_file_pair(first, second, missing_second, err) && !err.empty());
+    CHECK(!platform::exists(first) && !platform::exists(second));
+
+    CHECK(platform::write_file(first, "old first", 9));
+    CHECK(!platform::write_file_pair(first, second, missing_second, err));
+    CHECK(slurp(first) == "old first" && !platform::exists(second));
+
+    CHECK(platform::write_file(second, "old second", 10));
+    CHECK(!platform::write_file_pair(first, second, missing_second, err));
+    CHECK(slurp(first) == "old first" && slurp(second) == "old second");
+}
+
 // A new, empty folder under TPMX_TEST_TMP (which ctest may keep between runs): the first
 // "<name>_<n>" that does not exist yet.
 static std::string fresh_folder(const char* name)
@@ -465,6 +555,7 @@ int main()
         const std::string pd = platform::path_join(dir, "plat");
         CHECK(platform::make_dir(pd) == platform::MkdirResult::Created);
         test_platform(pd);
+        test_file_pair_rollback(pd);
         test_bmp(dir);
         test_textwriter(dir);
         test_image_jk(dir);

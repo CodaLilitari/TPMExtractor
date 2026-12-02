@@ -17,7 +17,7 @@
 > description, credits and disclaimer are kept below.
 >
 > Fork improvements (2026): Andrei Kiralv/Darkahn, with Claude (Anthropic), Red in Andrei's
-> projects.
+> projects, and Gemini (Google).
 
 **No game data is included.** This repository holds source code and synthetic test data only. To
 extract anything you need your own copy of the game: the PC CD-ROM of *Star Wars: Episode I - The
@@ -49,16 +49,19 @@ markers are written next to it as text.
 
 `tpmextractor InstallDiscPath DumpDirPath`
 
-Example:
-`tpmextractor H: "c:/tpm dump"`
+On Windows, extract the complete ZIP, open PowerShell in the extracted folder, and replace `H:` with your disc drive or the path to your installed game.
+
+```powershell
+.\tpmextractor.exe --help
+.\tpmextractor.exe 'H:\' "$env:USERPROFILE\Documents\TPM Dump"
+```
 
 `InstallDiscPath` is the root of the disc (or of a copy of it): the folder that contains `GAMEDATA`.
-File and folder names on the disc are found whatever their letter case, so a copy on a Linux or
-macOS file system works too:
+Disc subpaths are resolved ignoring case, so a copy on a Linux or macOS file system works too:
 
 ```
 tpmextractor /media/cdrom ~/tpm-dump
-tpmextractor --legacy H: "c:/tpm dump legacy"
+tpmextractor --legacy /media/cdrom ~/tpm-dump-legacy
 ```
 
 **On macOS** the downloaded `tpmextractor` is not notarized by Apple, so macOS blocks it the first
@@ -69,8 +72,8 @@ same.
 
 ### Commands
 
-The command above is the same as `all`. The other commands work on single files, for example on
-files already extracted from `big.lab`:
+The command above is the same as `all`. Single-file and folder commands are also available, for
+example to re-run on files already extracted from `big.lab`:
 
 ```
 tpmextractor [options] DiscDir DumpDir
@@ -79,7 +82,7 @@ tpmextractor [options] COMMAND INPUT OUTDIR
 
 | Command | Does |
 |---|---|
-| `all DiscDir DumpDir` | the whole disc: `GAMEDATA/GOBS/BIG.Z` -> `big.lab` -> `DumpDir/biglab/`, `LOCALIZE.LAB` -> `localizelab/`, `VOICE.LAB` -> `voicelab/` (with each voice file also decoded to `.wav`), the music folder `MUSIC` or `GAMEDATA/MUSIC` (when there is one) -> `music/`, `GAMEDATA/LEVEL/*.B3D` -> `LEVEL/<NAME>/`, `biglab/*.baf` -> `BAF/<name>/` |
+| `all DiscDir DumpDir` | the whole disc: `GAMEDATA/GOBS/BIG.Z` -> `big.lab` -> `DumpDir/biglab/`, `LOCALIZE.LAB` -> `localizelab/`, `VOICE.LAB` -> `voicelab/` (with each voice file also decoded to `.wav`), the music folder `MUSIC` or `GAMEDATA/MUSIC` (when present) -> `music/`, `GAMEDATA/LEVEL/*.B3D` -> `LEVEL/<NAME>/`, `biglab/*.baf` -> `BAF/<name>/` |
 | `z FILE.Z OUTDIR` | every file of an InstallShield v3 archive (`BIG.Z` holds `big.lab`) |
 | `lab FILE.LAB OUTDIR` | every file of a LAB archive (`big.lab`, `LOCALIZE.LAB`, `VOICE.LAB`); each voice file `<file>.wv` is also decoded to `<file>.wav` next to it |
 | `b3d FILE.B3D OUTDIR` | one level -> `OUTDIR/<NAME>/`: its textures `<i>.bmp` and its geometry `<NAME>.obj` with `<NAME>.mtl` |
@@ -91,10 +94,14 @@ tpmextractor [options] COMMAND INPUT OUTDIR
 | `music DIR OUTDIR` | every `*.IMC` in `DIR`, as `imc` does |
 | `imuse IMUSE.DLL OUTDIR` | the music tables of the game's `IMUSE.DLL` (which music id plays which file) -> `OUTDIR/imuse_tables.txt` |
 
+When reusing a dump directory, `all` converts only BAFs extracted from the current disc.
+Use `bafall` to convert every BAF already in a folder. Music WAV/map and level OBJ/MTL exports
+are staged together so that a reported write failure can preserve a previous export.
+
 `<NAME>` and `<name>` are the file name up to its first `.`, in the letter case you typed for `b3d`
-and `baf`. `b3dall` and the disc run name level folders in upper case, as the original's level
-list did; `bafall` and the disc run keep each BAF file's case. A level's OBJ and MTL files keep
-only the ASCII letters, digits, `_` and `-` of `<NAME>` (see **Level geometry** under
+and `baf`. `b3dall` and the disc run name level folders in upper case, as the original level list
+did; `bafall` and the disc run keep each BAF file's case. A level's OBJ and MTL files keep only the
+ASCII letters, digits, `_`, `-` and `.` of `<NAME>` (see **Level geometry** under
 [What you get](#what-you-get)). `<file>` is a sound file's name without its extension, in its own
 case (as typed for `wv` and `imc`). `OUTDIR` is created with its parents. Examples:
 
@@ -110,8 +117,8 @@ tpmextractor imuse "C:/Games/TPM/IMUSE.DLL" work
 ```
 
 Exit status: 0 success (warnings allowed), 1 some files could not be processed, 2 usage error or
-fatal error. Errors name the file and, where known, the offset; the run goes on with the next
-file. The tool waits for a key before exiting only with `--pause` (the original always waited).
+fatal error. Errors name the file and, where known, the offset; the run continues with the next
+file. The tool waits for a key before exiting only with `--pause` (version 0.69 always waited).
 
 ### Options
 
@@ -213,16 +220,18 @@ a model unit, so BAFs that share a key still write identical keys (`node0` re-ro
 height). On a retail disc `auto` re-roots 250 of the 303 models; the others have node 0 at or
 below their origin and get exactly the `floor` output. By default every model's `RADIUS` also
 covers every frame of its keys (`--radius animated`), since JK culls the whole model with that
-sphere around its origin; with `--radius computed` only re-rooted models' do.
+sphere around its origin; with `--radius computed` only re-rooted models' do. Static poses are
+evaluated once per change. If an animation exceeds the pose evaluation budget, the tool reports
+that it used a conservative radius based on joint translations, pivots and mesh extents.
 
 **Several actors in one game.** JK keeps one model, key, MAT and colormap per file name, so two
 different files with the same name cannot be used side by side: the first one loaded wins.
-Default mode never gives the same name to files that differ only because of the fork (the draw
-scale above). TPM itself, however, stores different data under some names in different BAFs: on a
-retail disc, different BAFs write 64 key, 9 model, 251 raw MAT and 2 colormap names with
-different contents (as the original tool did), and 260 8-bit MAT names (191 with `--palette`,
-which maps every MAT into one palette). When you install actors from several BAFs together,
-rename such files, and the references to them in 3DOs, PUPs and templates.
+Default mode keeps draw-scaled models and keys under distinct names (`*_s<hundredths>`). TPM
+itself, however, stores different data under some names in different BAFs: on a retail disc,
+different BAFs write 64 key, 9 model, 251 raw MAT and 2 colormap names with different contents,
+and 260 8-bit MAT names (191 with `--palette`, which maps every MAT into one palette). When you
+install actors from several BAFs together, rename such files, and the references to them in 3DOs,
+PUPs and templates.
 
 **Level geometry.** In default mode each level's polygons are written as `<NAME>.obj`, with its
 materials in `<NAME>.mtl`, next to the level's textures (`--geometry none` turns this off;
@@ -247,12 +256,12 @@ a retail disc.
   object `k` (a door, a lift) moves, at their stored rest position, then `hidden`, polygons the
   game keeps hidden or switched off.
 - **File names.** The OBJ and MTL files take the level's `<NAME>` with every character other than
-  an ASCII letter, digit, `_` or `-` replaced by `_` (one `_` for each character, also a non-ASCII
-  one), or `level` if nothing else is left. OBJ readers split the OBJ's `mtllib` line at spaces,
-  and the files are plain ASCII. So `b3d "my level.b3d" out` writes `out/my level/my_level.obj`
-  and `my_level.mtl`, and says so; retail level names are unchanged. The letter case follows
-  `<NAME>`: `b3d lower.b3d out` writes `lower.obj`, while `b3dall` and the disc run write upper
-  case.
+  an ASCII letter, digit, `_`, `-` or `.` replaced by `_` (one `_` for each character, including
+  non-ASCII bytes), or `level` if nothing else is left. OBJ readers split the OBJ's `mtllib` line
+  at spaces, and the files are plain ASCII. So `b3d "my level.b3d" out` writes
+  `out/my level/my_level.obj` and `my_level.mtl`, and says so; retail level names are unchanged.
+  The letter case follows `<NAME>`: `b3d lower.b3d out` writes `lower.obj`, while `b3dall` and the
+  disc run write upper case.
 - **Not in the OBJ:** the back side of two-sided polygons, translucency, texture animation,
   lighting, collision and the motion of moving objects.
 
@@ -314,12 +323,12 @@ anywhere.
 
 ## What `--legacy` does
 
-`--legacy` reproduces the output of the original program (commit `2cc75d6`) byte for byte: the
-same files, the same names and the same bytes, including its quirks (placeholder 3DO values,
-unpadded BMP rows, the legacy 17,216-byte `.cmp`, the misread colormap-less BAF). It refuses every
-option that would change the output, and the sound commands (`wv`, `imc`, `music`, `imuse`), which
-the original did not have; it never decodes sound. Use it when you need exactly what the original
-wrote, or to check that nothing changed.
+`--legacy` reproduces the output of TPMExtractor 0.69 (commit `2cc75d6`) byte for byte: the same
+files, the same names and the same bytes, including its quirks (placeholder 3DO values, unpadded
+BMP rows, the legacy 17,216-byte `.cmp`, the misread colormap-less BAF). It refuses every option
+that would change the output, and the sound commands (`wv`, `imc`, `music`, `imuse`), which 0.69
+did not have; it never decodes sound. Use it when you need exact 0.69 output, or to verify
+regression identity.
 
 It was checked on a retail disc against the original sources built unchanged (as a 32-bit
 program behind a small Windows shim, not on Windows itself): all 15,027 output files and 320
@@ -418,36 +427,60 @@ after the pixels where JK's loader reads it; the original left it out, and `--le
 
 ## Building
 
-The tool is C++17 with no dependencies; the `.Z` code (unshieldv3 and blast) is included.
+TPMExtractor is C++17 with no external dependencies; the `.Z` code (`unshieldv3` and `blast`) is
+vendored in-tree.
 
-**Visual Studio (Windows).** Open `TPMExtractor.sln` (Visual Studio 2022, toolset v143) and build
-`Release`. The project lists every source file. The fork's maintainers had no Visual Studio; the
-GitHub Actions workflow (below) builds this project as a check, while its release build uses CMake
-with Visual Studio, which also builds the tests.
+### Windows
 
-**CMake (any system).**
+**Visual Studio:** Open `TPMExtractor.sln` (Visual Studio 2022, toolset v143) and build `Release`
+for `x64` or `x86`.
 
+**CMake (MSVC):**
+```
+cmake -S . -B build/msvc
+cmake --build build/msvc --config Release
+ctest --test-dir build/msvc -C Release --output-on-failure
+```
+
+**MinGW-w64 (cross-compile from Linux or native MSYS2):**
+```
+cmake -S . -B build/mingw64 -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake
+cmake --build build/mingw64
+```
+(Or `cmake/toolchain-mingw32.cmake` for 32-bit Windows; static `libstdc++`/`libgcc` are linked
+automatically.)
+
+### Linux and macOS
+
+**CMake:**
 ```
 cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release
 cmake --build build/release
 ctest --test-dir build/release --output-on-failure
 ```
 
-Options: `-DTPMX_WERROR=ON` (warnings are errors), `-DTPMX_SANITIZE=ON` (AddressSanitizer and
-UndefinedBehaviorSanitizer), `-DTPMX_FUZZ=ON` (fuzz targets, see `tests/CMakeLists.txt`). Windows
-cross builds with MinGW-w64: `-DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake` (or
-`toolchain-mingw32.cmake`). With Visual Studio installed, CMake can also generate a Visual Studio
-build.
+On macOS, build a universal binary (`arm64` + `x86_64`) with:
+```
+cmake -S . -B build/macos -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+cmake --build build/macos
+ctest --test-dir build/macos --output-on-failure
+```
 
-**Make (GNU make with g++ or clang).**
+CMake options:
+- `-DTPMX_WERROR=ON` — treat warnings as errors
+- `-DTPMX_SANITIZE=ON` — AddressSanitizer and UndefinedBehaviorSanitizer
+- `-DTPMX_FUZZ=ON` — build fuzz targets (uses libFuzzer with upstream Clang, or the replay driver
+  with GCC, MSVC, or AppleClang; see `tests/CMakeLists.txt`)
 
+**GNU Make (no CMake required):**
 ```
 make                      # build/<target>/tpmextractor
-make check                # build and run the tests
+make check                # build and run unit + end-to-end tests
 make SANITIZE=1 check     # with AddressSanitizer and UndefinedBehaviorSanitizer
 make WERROR=1             # warnings are errors
-make CXX=x86_64-w64-mingw32-g++ CC=x86_64-w64-mingw32-gcc        # Windows .exe, static
+make check-project-files  # verify TPMExtractor.vcxproj(.filters) lists every source
 make CXX=clang++ CC=clang
+make CXX=x86_64-w64-mingw32-g++ CC=x86_64-w64-mingw32-gcc  # Windows .exe, static
 ```
 
 **macOS.** CMake or make with Apple's clang (the Xcode command-line tools). A universal program
@@ -480,7 +513,7 @@ disc, also run the real-data tests:
 TPM_DISC=/path/to/disc make check
 ```
 
-They write their dumps to a temporary folder (or `TPM_WORK`) outside the source tree and delete
+They write their dumps to a unique, owned directory under the system temporary folder (or `TPM_WORK`) outside the source tree and delete
 them afterwards. `TPM_REF_MANIFEST` (a manifest of the original program's output with the
 uninitialised "tail" lines masked) adds the `--legacy` identity test. For sound, set any of
 `TPM_VOICE_LAB` (your `VOICE.LAB`), `TPM_MUSIC_DIR` (your music folder) and `TPM_IMUSE_DLL` (your
@@ -509,7 +542,7 @@ Adler's blast (zlib license). Files changed by the fork say so at the top.
 - Wolfgang Frisch [@wfr](https://github.com/wfr) - .Z decompression
 
 ### Fork credits
-- Andrei Kiralv/Darkahn, with Claude (Anthropic), Red in Andrei's projects - fork improvements
+- Andrei Kiralv/Darkahn, with Claude (Anthropic), Red in Andrei's projects, and Gemini (Google) - fork improvements
   (2026)
 
 ### Disclaimer

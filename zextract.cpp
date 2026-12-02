@@ -245,7 +245,7 @@ bool extract_z(const std::string& z_path, const std::string& out_dir, const Opti
         log::error("%s: cannot open: %s\n", z_path.c_str(), platform::errno_text().c_str());
         return false;
     }
-    std::map<std::string, size_t> seen;  // normalised archive path -> first file with it
+    std::map<std::string, std::string> seen;  // normalised archive path -> written path on disk
     unsigned failed = 0;
     for (size_t i = 0; i < files.size(); i++) {
         const ISArchiveV3::File& file = files[i];
@@ -253,9 +253,11 @@ bool extract_z(const std::string& z_path, const std::string& out_dir, const Opti
         log::info("%s\n", shown.c_str());
         log::info("      Compressed size: %10u\n", (unsigned)file.compressed_size);
 
+        const std::string key = upper_ascii(file.full_path);
         std::string dest, why;
         uint64_t size = 0;
         bool ok = false;
+        bool attempted_extract = false;
         if (file.is_split) {
             why = "the file is split across volumes, which is not supported";
         } else if ((uint64_t)file.offset + file.compressed_size > archive_size) {
@@ -264,21 +266,49 @@ bool extract_z(const std::string& z_path, const std::string& out_dir, const Opti
         } else if (platform::safe_output_path(out_dir, file.full_path, dest, &why, true)) {
             const std::string parent = platform::dir_name(dest);
             if (parent.empty() || platform::make_dirs(parent, &why)) {
-                const auto ins = seen.insert(std::make_pair(upper_ascii(file.full_path), i));
-                if (!ins.second)
+                if (seen.find(key) != seen.end())
                     log::warn("%s: \"%s\" is in the archive more than once; the later copy overwrites the earlier\n",
                               z_path.c_str(), shown.c_str());
+                attempted_extract = true;
                 ok = extract_one(in, file, dest, size, why);
             }
         }
         if (!ok) {
+            if (attempted_extract) {
+                const auto prev = seen.find(key);
+                if (prev != seen.end()) {
+                    const std::string prev_dest = prev->second;
+                    if (!platform::is_file(prev_dest)) {
+                        if (written)
+                            written->erase(std::remove_if(written->begin(), written->end(),
+                                                          [&](const std::string& p) {
+                                                              return p == dest || p == prev_dest;
+                                                          }),
+                                           written->end());
+                        seen.erase(prev);
+                    }
+                }
+            }
             log::error_at(z_path, file.offset, "%s: %s\n", shown.c_str(), why.c_str());
             failed++;
             continue;
         }
         log::info("    Uncompressed size: %10llu\n", (unsigned long long)size);
-        if (written)
-            written->push_back(dest);
+        const auto prev = seen.find(key);
+        if (prev != seen.end()) {
+            const std::string prev_dest = prev->second;
+            prev->second = dest;
+            if (written) {
+                written->erase(std::remove_if(written->begin(), written->end(),
+                                              [&](const std::string& p) { return p == dest || p == prev_dest; }),
+                               written->end());
+                written->push_back(dest);
+            }
+        } else {
+            seen.emplace(key, dest);
+            if (written)
+                written->push_back(dest);
+        }
     }
     std::fclose(in);
     return failed == 0;

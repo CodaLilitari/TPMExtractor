@@ -13,7 +13,7 @@
 
 namespace tpmx {
 
-// Version string of the fork (printed by --version and in the banner).
+// Version string printed by --version and in the banner.
 extern const char* const kForkVersion;
 
 // Hierarchy-node and keyframe angles.
@@ -144,7 +144,7 @@ struct ParsedArgs
     std::vector<std::string> positional;  // in order, e.g. {disc, dump}
     bool help = false;
     bool version = false;
-    bool pause_explicit = false;  // --pause or --no-pause was given (else main may decide)
+    bool pause_explicit = false;  // --pause or --no-pause was given (library API helper for front ends)
 };
 
 // Parses argv[1..argc-1]. Options may appear anywhere; "--" ends option parsing. Values may

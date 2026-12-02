@@ -8,6 +8,7 @@
 #pragma once
 
 #include "image.h"
+#include "jkout.h"
 #include "options.h"
 
 #include <string>
@@ -35,6 +36,12 @@ struct BafExtras
     // InsertOffsetMode::Auto with RadiusMode::Computed covers the keys of each model it re-roots,
     // whatever this flag says.
     bool animated_radius = false;
+    // Optional precomputed glowing indices of `fallback_palette` (from jk::glow_indices on the
+    // --palette CMP) so batch runs do not re-read the CMP file for every BAF. When nullptr and
+    // opts.palette names a CMP, process_baf() reads the CMP locally.
+    const jk::IndexSet* fallback_glow = nullptr;
+
+    static BafExtras from_options(const Options& opts, const jk::IndexSet* fallback_glow = nullptr);
 };
 
 // Processes one BAF actor file (the original dumpbaf()) into `out_dir`, which must exist:

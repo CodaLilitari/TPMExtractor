@@ -32,7 +32,7 @@ const unsigned kMinCopy = 2;             // a copy of length field L writes L + 
 class BitReader
 {
 public:
-    BitReader(const uint8_t* data, size_t size) : data_(data), size_(size) {}
+    BitReader(const uint8_t* data, size_t size) : data_(data), size_(data ? size : 0) {}
 
     // One bit into b; false if a new byte is needed and the input has none left.
     bool bit(unsigned& b)

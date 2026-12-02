@@ -86,7 +86,7 @@ set(TPMX_FUZZ_SMOKE_RUNS 600 CACHE STRING "Inputs each fuzz target runs in its c
 if(TPMX_FUZZ)
   file(GLOB FUZZ_TARGETS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/fuzz_*.cpp)
   set(use_libfuzzer OFF)
-  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT TPMX_FUZZ_REPLAY)
+  if(NOT MSVC AND NOT MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT TPMX_FUZZ_REPLAY)
     set(use_libfuzzer ON)
   endif()
   foreach(src ${FUZZ_TARGETS})

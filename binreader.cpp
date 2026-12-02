@@ -129,7 +129,7 @@ std::string BinReader::fixed_string(size_t n)
 bool BinReader::peek_tag(const char* tag) const
 {
     const size_t n = std::strlen(tag);
-    return n <= size_ - pos_ && std::memcmp(data_ + pos_, tag, n) == 0;
+    return n <= size_ - pos_ && (n == 0 || std::memcmp(data_ + pos_, tag, n) == 0);
 }
 
 BinReader BinReader::sub(size_t n)
@@ -146,9 +146,13 @@ uint32_t BinReader::count(const char* what, uint32_t max_count, size_t min_eleme
     const uint32_t c = u32();
     if (c > max_count)
         fail_at(at, format("%s count %u exceeds the limit %u", what, c, max_count));
-    if (min_element_size && (uint64_t)c * min_element_size > (uint64_t)(size_ - pos_))
-        fail_at(at, format("%s count %u needs at least %llu bytes, %llu left", what, c,
-                           (unsigned long long)((uint64_t)c * min_element_size), (unsigned long long)(size_ - pos_)));
+    if (min_element_size && c > (size_ - pos_) / min_element_size) {
+        const uint64_t avail = (uint64_t)(size_ - pos_);
+        if ((uint64_t)c <= UINT64_MAX / min_element_size)
+            fail_at(at, format("%s count %u needs at least %llu bytes, %llu left", what, c,
+                               (unsigned long long)((uint64_t)c * min_element_size), (unsigned long long)avail));
+        fail_at(at, format("%s count %u needs more than %llu bytes left", what, c, (unsigned long long)avail));
+    }
     return c;
 }
 

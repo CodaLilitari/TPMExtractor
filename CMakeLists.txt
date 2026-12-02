@@ -34,7 +34,8 @@ if(MSVC)
     add_compile_options(/WX)
   endif()
   if(TPMX_SANITIZE)
-    add_compile_options(/fsanitize=address)  # MSVC has no UBSan
+    add_compile_options(/Zi /fsanitize=address)  # MSVC has no UBSan
+    add_link_options(/DEBUG)
   endif()
 else()
   # -ffp-contract=off: no fused multiply-add, so float results (and the %f text written from
@@ -44,7 +45,7 @@ else()
     add_compile_options(-Werror)
   endif()
   # 32-bit x86: SSE2 single-precision arithmetic like MSVC's /arch:SSE2, not x87 extended precision.
-  if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^([iI][3-6]86|x86|X86)$")
+  if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^([iI][3-6]86|x86|X86|x86_64|AMD64)$")
     add_compile_options(-msse2 -mfpmath=sse)
   endif()
   if(TPMX_SANITIZE)
@@ -53,9 +54,11 @@ else()
   endif()
   # libFuzzer steers by the coverage of the code under test, so every target is instrumented,
   # not only the fuzz targets (which link with -fsanitize=fuzzer, tests/CMakeLists.txt).
-  if(TPMX_FUZZ AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT TPMX_FUZZ_REPLAY)
-    add_compile_options($<$<COMPILE_LANG_AND_ID:CXX,Clang,AppleClang>:-fsanitize=fuzzer-no-link>
-                        $<$<COMPILE_LANG_AND_ID:C,Clang,AppleClang>:-fsanitize=fuzzer-no-link>)
+  # AppleClang and Windows/MinGW toolchains do not ship libFuzzer consistently, so only
+  # non-Windows upstream Clang enables fuzzer instrumentation (others use the replay driver).
+  if(TPMX_FUZZ AND NOT MSVC AND NOT MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT TPMX_FUZZ_REPLAY)
+    add_compile_options($<$<COMPILE_LANG_AND_ID:CXX,Clang>:-fsanitize=fuzzer-no-link>
+                        $<$<COMPILE_LANG_AND_ID:C,Clang>:-fsanitize=fuzzer-no-link>)
     add_link_options(-fsanitize=fuzzer-no-link)
   endif()
   if(MINGW)
@@ -74,7 +77,7 @@ add_library(unshieldv3 STATIC
   unshieldv3/unshieldv3.h)
 target_include_directories(unshieldv3 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # The vendored code is kept as upstream wrote it (std::tm aggregate initialisation). Its header
-# checks are reported errors in the fork, not assert()s, so NDEBUG builds are fine.
+# checks report errors instead of calling assert(), so NDEBUG builds are fine.
 if(NOT MSVC)
   target_compile_options(unshieldv3 PRIVATE -Wno-missing-field-initializers)
 endif()

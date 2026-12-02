@@ -24,12 +24,14 @@ limitations under the License.
 #include "ISArchiveV3.h"
 #include <algorithm>
 #include <cassert>
+#include <cstring>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <exception>
 extern "C" {
     #include "blast.h"
-};
+}
 
 namespace fs = std::filesystem;
 
@@ -40,14 +42,14 @@ public:
     uint16_t file_count;
 };
 
-// (fork) Reports a malformed archive.
+// (TPMExtractor) Reports a malformed archive.
 [[noreturn]] static void corrupt(const std::string& what, std::streamoff at) {
     std::ostringstream os;
     os << what << " at offset 0x" << std::hex << std::uppercase << at;
     throw std::runtime_error(os.str());
 }
 
-// (fork) Skips the rest of a table chunk after the `used` bytes of its fields (upstream:
+// (TPMExtractor) Skips the rest of a table chunk after the `used` bytes of its fields (upstream:
 // fin.ignore(chunk_size - used), which silently skipped nothing when the chunk was too short).
 static void skipChunkRest(std::ifstream& fin, uint16_t chunk_size, size_t used) {
     const std::streamoff at = fin.tellg();
@@ -72,12 +74,12 @@ ISArchiveV3::ISArchiveV3(const std::filesystem::path& apath)
         throw std::runtime_error(os.str());
     }
     uint64_t file_size = fs::file_size(apath);
-    if (file_size <= sizeof(Header))  // (fork) was assert()
+    if (file_size <= sizeof(Header))  // (TPMExtractor) was assert()
         throw std::runtime_error("Not an InstallShield v3 archive (smaller than its header)");
     fin.read(reinterpret_cast<char*>(&hdr), sizeof(Header));
-    if (!fin || hdr.signature1 != 0x8C655D13 || hdr.signature2 != 0x02013a)  // (fork) was assert()
+    if (!fin || hdr.signature1 != 0x8C655D13 || hdr.signature2 != 0x02013a)  // (TPMExtractor) was assert()
         throw std::runtime_error("Not an InstallShield v3 archive (no signature at offset 0)");
-    if (hdr.toc_address >= file_size)  // (fork) was assert()
+    if (hdr.toc_address >= file_size)  // (TPMExtractor) was assert()
         corrupt("Table of contents offset beyond the end of the archive, header field", 0x29);
     fin.seekg(hdr.toc_address, std::ios::beg);
 
@@ -85,7 +87,7 @@ ISArchiveV3::ISArchiveV3(const std::filesystem::path& apath)
         uint16_t file_count = read<uint16_t>();
         uint16_t chunk_size = read<uint16_t>();
         std::string name = readString16();
-        skipChunkRest(fin, chunk_size, name.length() + 6);  // (fork)
+        skipChunkRest(fin, chunk_size, name.length() + 6);  // (TPMExtractor)
         directories.push_back({name, file_count});
     }
 
@@ -108,7 +110,7 @@ ISArchiveV3::ISArchiveV3(const std::filesystem::path& apath)
             (void)u3;
             f.volume_start = read<uint8_t>();
             f.name = readString8();
-            skipChunkRest(fin, chunk_size, f.name.length() + 30);  // (fork)
+            skipChunkRest(fin, chunk_size, f.name.length() + 30);  // (TPMExtractor)
 
             if (directory.name.length()) {
                 f.full_path = directory.name + "\\" + f.name;
@@ -224,20 +226,20 @@ std::vector<uint8_t> ISArchiveV3::decompress(const std::string& full_path) {
 
 template<class T> T ISArchiveV3::read() {
     T re;
-    const std::streamoff at = fin.tellg();  // (fork)
+    const std::streamoff at = fin.tellg();  // (TPMExtractor)
     fin.read(reinterpret_cast<char*>(&re), sizeof(re));
-    if (!fin)  // (fork) short read
+    if (!fin)  // (TPMExtractor) short read
         corrupt("Unexpected end of archive", at);
     return re;
 }
 
 std::string ISArchiveV3::readString8() {
     uint8_t len = read<uint8_t>();
-    if (len == 0) return "";  // (fork) as readString16: &buf[0] of an empty vector is undefined
+    if (len == 0) return "";  // (TPMExtractor) as readString16: &buf[0] of an empty vector is undefined
     std::vector<char> buf(len);
-    const std::streamoff at = fin.tellg();  // (fork)
+    const std::streamoff at = fin.tellg();  // (TPMExtractor)
     fin.read(&buf[0], len);
-    if (!fin)  // (fork) short read
+    if (!fin)  // (TPMExtractor) short read
         corrupt("Unexpected end of archive", at);
     return std::string(buf.begin(), buf.end());
 }
@@ -246,9 +248,9 @@ std::string ISArchiveV3::readString16() {
     uint16_t len = read<uint16_t>();
     if (len == 0) return "";  // Strike: fix crash on empty string
     std::vector<char> buf(len);
-    const std::streamoff at = fin.tellg();  // (fork)
+    const std::streamoff at = fin.tellg();  // (TPMExtractor)
     fin.read(&buf[0], len);
-    if (!fin)  // (fork) short read
+    if (!fin)  // (TPMExtractor) short read
         corrupt("Unexpected end of archive", at);
     return std::string(buf.begin(), buf.end());
 }

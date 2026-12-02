@@ -80,6 +80,8 @@ bool parse_args(int argc, const char* const* argv, ParsedArgs& out, std::string&
         // short verbosity flags: -v, -vv, -q
         if (arg[1] != '-') {
             if (arg.find_first_not_of('v', 1) == std::string::npos) {
+                if (o.verbose < 0)
+                    o.verbose = 0;
                 o.verbose += (int)arg.size() - 1;
                 if (o.verbose > 2)
                     o.verbose = 2;

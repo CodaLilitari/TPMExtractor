@@ -255,19 +255,22 @@ class RunResult:
                             self.status())
 
 
-def run(cmd, timeout, watch=None, max_file=MAX_FILE_SYNTHETIC, max_output=None):
+def run(cmd, timeout, watch=None, max_file=MAX_FILE_SYNTHETIC, max_output=None, cwd=None):
     """Runs cmd with stdin closed. watch: a folder whose total size is limited to max_output
     (default 4 x max_file) while it runs."""
     t0 = time.time()
     preexec = None
     if os.name == 'posix' and max_file:
         import resource
+        _, inherited_limit = resource.getrlimit(resource.RLIMIT_FSIZE)
+        if inherited_limit != resource.RLIM_INFINITY:
+            max_file = min(max_file, inherited_limit)
 
         def preexec():
             resource.setrlimit(resource.RLIMIT_FSIZE, (max_file, max_file))
     try:
         p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             preexec_fn=preexec)
+                             preexec_fn=preexec, cwd=cwd)
     except OSError as e:
         return RunResult(cmd, 127, b'', str(e).encode(), 0.0, False, 'could not start: %s' % e)
     cap_out, cap_err = _Capture(p.stdout), _Capture(p.stderr)
@@ -1017,12 +1020,17 @@ class Ctx:
         if self.verbose:
             print('    ' + msg)
 
-    def tool(self, *argv, timeout=None, exe=None, real=False):
+    def tool(self, *argv, timeout=None, exe=None, real=False, cwd=None):
         """Runs the tool; its last argument (the output folder) is watched."""
         argv = [str(a) for a in argv]
         watch = argv[-1] if argv and not argv[-1].startswith('-') else None
-        r = run([exe or self.exe] + argv, timeout or self.timeout, watch=None if real else watch,
-                max_file=MAX_FILE_REAL if real else MAX_FILE_SYNTHETIC)
+        if watch and cwd and not os.path.isabs(watch):
+            watch = os.path.join(cwd, watch)
+        prog = exe or self.exe
+        if cwd:
+            prog = os.path.abspath(prog)
+        r = run([prog] + argv, timeout or self.timeout, watch=None if real else watch,
+                max_file=MAX_FILE_REAL if real else MAX_FILE_SYNTHETIC, cwd=cwd)
         self.log('%s  [%.2f s]' % (r.describe(), r.secs))
         return r
 
@@ -1510,6 +1518,27 @@ def lowercase_copy(src, dst):
             shutil.copyfile(os.path.join(d, f), os.path.join(target, f.lower()))
 
 
+@test('disc.reused_dump')
+def t_reused_dump(ctx):
+    """Only BAFs written by this disc extraction feed the actor-conversion stage."""
+    pb = Problems()
+    info = disc(ctx)
+    out = ctx.path('dump_reused')
+    previous = os.path.join(out, 'biglab', 'previous_disc.baf')
+    contents = baf_members(info)[0][1]
+    write(previous, contents)
+    r = ctx.tool('--no-pause', info['root'], out)
+    sound_run(r, pb)
+    with open(previous, 'rb') as f:
+        pb.check(f.read() == contents, 'a previous dump member was modified')
+    pb.check(not os.path.exists(os.path.join(out, 'BAF', 'previous_disc')),
+             'a BAF absent from the current disc was converted')
+    for name, _ in baf_members(info):
+        pb.check(os.path.isdir(os.path.join(out, 'BAF', name.split('.')[0])),
+                 'a current BAF was skipped: %s' % name)
+    pb.done()
+
+
 @test('disc.lowercase_copy')
 def t_lowercase(ctx):
     """Input files are found ignoring case: a lower-case copy of the disc gives the same dump."""
@@ -1525,6 +1554,25 @@ def t_lowercase(ctx):
         r = ctx.tool(*((['--legacy'] if mode == 'legacy' else []) + ['--no-pause', low, out]))
         sound_run(r, pb, what='%s run on a lower-case copy' % mode)
         compare_files(read_tree(out), read_tree(ref_out), '%s, lower-case copy' % mode, pb)
+    # DiscDir's own final path component differing in case (including matching a subcommand name).
+    ref_default, _ = disc_dump(ctx, 'default')
+    ref_tree = read_tree(ref_default)
+    upper_disc = ctx.path('DISC_UPPER')
+    shutil.rmtree(upper_disc, ignore_errors=True)
+    shutil.copytree(info['root'], upper_disc)
+    out_ci = ctx.path('dump_disc_upper_ci')
+    shutil.rmtree(out_ci, ignore_errors=True)
+    r = ctx.tool('--no-pause', ctx.path('disc_upper'), out_ci)
+    sound_run(r, pb, what='default run with differing DiscDir final-component case')
+    compare_files(read_tree(out_ci), ref_tree, 'default, differing DiscDir case', pb)
+
+    cmd_parent = fresh_dir(ctx.path('disc_named_cmd'))
+    shutil.copytree(info['root'], os.path.join(cmd_parent, 'LAB'))
+    out_lab = os.path.abspath(ctx.path('dump_disc_named_lab'))
+    shutil.rmtree(out_lab, ignore_errors=True)
+    r = ctx.tool('--no-pause', 'lab', out_lab, cwd=cmd_parent)
+    sound_run(r, pb, what='default run on disc folder LAB invoked as lab')
+    compare_files(read_tree(out_lab), ref_tree, 'default, disc folder LAB invoked as lab', pb)
     pb.done()
 
 
@@ -1675,6 +1723,32 @@ def bafall_specs(ctx, tag, specs, *opts):
     return ctx.tool('--no-pause', *(list(opts) + ['bafall', src, out])), out
 
 
+@test('baf.animated_radius_long_keys')
+def t_baf_animated_radius_long_keys(ctx):
+    pb = Problems()
+    zero = (0.0, 0.0, 0.0)
+    excursion = [(0, 0, zero, zero, zero, zero),
+                 (1, 0, (50.0, 0.0, 0.0), zero, zero, zero),
+                 (2, 0, zero, zero, zero, zero)]
+    cases = [('short', 12, excursion), ('padded', 4100, excursion),
+             ('moving', 5001, [(0, 1, zero, zero, (0.01, 0.0, 0.0), zero)])]
+    radii = {}
+    for name, frames, entries in cases:
+        spec = dict(BAF_SPECS['bare.baf'])
+        spec['keys'] = [{'name': 'step.key', 'frames': frames,
+                         'joints': [{'name': 'node_a', 'node': 0, 'entries': entries}]}]
+        r, out = bafall_specs(ctx, 'radius_' + name, {'bare.baf': spec})
+        if sound_run(r, pb, what='animated radius ' + name):
+            data = read_tree(out)['bare/bare.3do']
+            radii[name] = float(parse_3do(data)['radius'])
+            pb.check(radii[name] >= 10.0, name + ' radius must cover the translated pose')
+            if name == 'moving':
+                pb.check(b'conservative animated radius' in r.err, 'long moving key reports its bound')
+    if 'short' in radii and 'padded' in radii:
+        pb.check(radii['short'] == radii['padded'], 'padding a constant tail changes the model radius')
+    pb.done()
+
+
 @test('baf.draw_scale_names')
 def t_draw_scale_names(ctx):
     """BAFs that share a model and a key but are drawn at different scales: JK holds one model or
@@ -1761,6 +1835,54 @@ def t_z(ctx):
         r = ctx.tool(*((['--legacy'] if legacy else []) + ['--no-pause', 'z', os.path.join(d['z'], 'multi.z'), out]))
         sound_run(r, pb)
         compare_files(read_tree(out), exp, 'z (%s)' % ('legacy' if legacy else 'default'), pb)
+
+    def corrupt_is3_member(z, idx):
+        b = bytearray(z)
+        toc = struct.unpack_from('<I', b, 41)[0]
+        ndirs = struct.unpack_from('<H', b, 49)[0]
+        p = toc
+        for _ in range(ndirs):
+            p += struct.unpack_from('<H', b, p + 2)[0]
+        for _ in range(idx):
+            p += struct.unpack_from('<H', b, p + 23)[0]
+        off = struct.unpack_from('<I', b, p + 11)[0]
+        b[off] = 0xFF  # invalid blast literal flag (-1)
+        return bytes(b)
+
+    # Duplicate members: [corrupt, valid] must not emit a false overwrite warning.
+    z_bad_good = corrupt_is3_member(mf.make_is3([
+        {'path': 'a.bin', 'data': b'earlier-corrupt' * 8, 'method': 'implode'},
+        {'path': 'A.BIN', 'data': b'later-good', 'method': 'stored'},
+    ]), 0)
+    src_bg = write(ctx.path('dup_bad_good.z'), z_bad_good)
+    out_bg = fresh_dir(ctx.path('z_dup_bad_good'))
+    r = ctx.tool('--no-pause', 'z', src_bg, out_bg)
+    sound_run(r, pb, allowed_rc=(1,), allow_errors=True, what='z duplicate [corrupt, valid]')
+    pb.check(not any('more than once' in w for w in r.warnings()),
+             'z duplicate [corrupt, valid]: false overwrite warning: %s' % r.warnings())
+    got_bg = read_tree(out_bg)
+    pb.check(len(got_bg) == 1 and next(iter(got_bg.values())) == b'later-good',
+             'z duplicate [corrupt, valid]: unexpected outputs %r' % (got_bg,))
+
+    # Duplicate big.lab: [valid, corrupt] removes the earlier file on disk, so `all` must not
+    # treat the deleted file as extracted or emit a stale remove_file warning.
+    z_good_bad = corrupt_is3_member(mf.make_is3([
+        {'path': 'big.lab', 'data': b'LABN\0\0\0\0\0\0\0\0\0\0\0\0', 'method': 'stored'},
+        {'path': 'BIG.LAB', 'data': b'corrupt-overwrite' * 8, 'method': 'implode'},
+    ]), 1)
+    disc_gb = fresh_dir(ctx.path('disc_dup_bigz'))
+    write(os.path.join(disc_gb, 'GAMEDATA', 'GOBS', 'BIG.Z'), z_good_bad)
+    out_gb = fresh_dir(ctx.path('dump_dup_bigz'))
+    r = ctx.tool('--no-pause', disc_gb, out_gb)
+    sound_run(r, pb, allowed_rc=(1,), allow_errors=True, what='all with BIG.Z [valid big.lab, corrupt BIG.LAB]')
+    pb.check(any('big.lab was not extracted' in e for e in r.errors()),
+             'all BIG.Z [valid, corrupt]: expected big.lab not extracted error, got %s' % r.errors())
+    pb.check(any('more than once' in w for w in r.warnings()),
+             'all BIG.Z [valid, corrupt]: expected overwrite warning, got %s' % r.warnings())
+    pb.check(not any('big.lab' in w.lower() and 'more than once' not in w for w in r.warnings()),
+             'all BIG.Z [valid, corrupt]: stale remove_file warning: %s' % r.warnings())
+    pb.check(not any(k.lower() == 'big.lab' for k in read_tree(out_gb)),
+             'all BIG.Z [valid, corrupt]: big.lab should not remain in output')
     pb.done()
 
 
@@ -1853,6 +1975,19 @@ def t_geometry(ctx):
             # 50 vertices, 14 faces (4 triangles), 1 moving, 1 hidden, 1 kept, 0 untextured, 1 rule difference
             pb.check(m.groups() == ('50', '14', '4', '10', '1', '1', '1', '1', '0', '1', 'mat', '0'),
                      'b3d SHAPES (%s): summary %r' % (label, m.groups()))
+    # A collision on either side must preserve an existing export of the other side.
+    for blocked, peer in (('obj', 'mtl'), ('mtl', 'obj')):
+        out = os.path.join(root, 'blocked_' + blocked)
+        dest = os.path.join(out, 'SHAPES')
+        os.makedirs(os.path.join(dest, 'SHAPES.' + blocked))
+        previous = b'previous export with a local edit'
+        write(os.path.join(dest, 'SHAPES.' + peer), previous)
+        r = ctx.tool('--no-pause', 'b3d', src, out)
+        sound_run(r, pb, allowed_rc=(1,), allow_errors=True, what='blocked ' + blocked)
+        pb.check(read_tree(dest).get('SHAPES.' + peer) == previous,
+                 'failed %s export must preserve the existing %s' % (blocked, peer))
+        pb.check(os.path.isdir(os.path.join(dest, 'SHAPES.' + blocked)),
+                 'failed export must preserve the directory blocking ' + blocked)
     # options: each run is compared with the model under the same settings
     for tag, opts, files in (
             ('scale1', ['--scale', '1'], level_outputs_default(dec, 'SHAPES', scale=1.0)),
@@ -1972,8 +2107,19 @@ def t_geometry_names(ctx):
     root = fresh_dir(ctx.path('geometry_names'))
     dec, b3d = mf.shapes_image(), mf.shapes_file()
     names = ['my level', 'lower', 'a#b(1)', 'x-y_z', ' lead', 'niveau_\u00e9', '\u00e9\u00e9']
-    if sys.platform.startswith('linux'):
-        names.append(os.fsdecode(b'bad\xe9name'))      # not UTF-8: the stray byte is one character
+    raw_non_utf8 = b'bad\xe9name'
+    if sys.platform != 'win32':
+        probe_dir = fresh_dir(os.path.join(root, 'raw_probe'))
+        try:
+            probe_path = os.path.join(os.fsencode(probe_dir), raw_non_utf8)
+            with open(probe_path, 'wb'):
+                pass
+            ok_raw = os.listdir(os.fsencode(probe_dir)) == [raw_non_utf8]
+        except OSError:
+            ok_raw = False
+        shutil.rmtree(probe_dir, ignore_errors=True)
+        if ok_raw:
+            names.append(os.fsdecode(raw_non_utf8))    # not UTF-8: the stray byte is one character
     names = [n for n in names if ansi_name_ok(n)]
 
     def folders(out):
@@ -2052,12 +2198,12 @@ def t_lzss(ctx):
         expect = bytes(dec) + out
         results = {}
         if helper:
-            dst = os.path.join(root, name + '.fork.dec')
+            dst = os.path.join(root, name + '.new.dec')
             r = run([helper, '--decompress', src, dst], ctx.timeout, watch=root)
             sound_run(r, pb, allowed_rc=(0,) if end == 'marker' else (0, 1), allow_errors=True,
                       what='b3d_decompress_file %s' % name)
             if os.path.isfile(dst):
-                results['fork'] = open(dst, 'rb').read()
+                results['current'] = open(dst, 'rb').read()
             else:
                 pb.add('%s: b3d_decompress_file wrote nothing' % name)
         if ref:
@@ -2080,7 +2226,7 @@ def t_lzss(ctx):
                 pb.check(open(os.path.join(out_dir, decs[0]), 'rb').read() == expect,
                          '%s: default mode .dec differs' % name)
     ctx.log('%d streams (%d complete); compared: %s' % (len(cases), complete,
-                                                       ', '.join(x for x, y in (('fork', helper), ('original', ref))
+                                                       ', '.join(x for x, y in (('current', helper), ('original', ref))
                                                                  if y)))
     pb.done()
 
@@ -2322,6 +2468,35 @@ def t_sound_imc(ctx):
                  'imc %s: not a canonical WAV' % name)
         text = exp[mf.sound_stem(name) + '.imap.txt'].decode('ascii')
         pb.check(text.count('\r\n') == text.count('\n') and '\tframes=' in text, 'imc %s: map text form' % name)
+    pb.done()
+
+
+@test('sound.imc_reexport')
+def t_sound_imc_reexport(ctx):
+    """A failed re-export keeps the other output intact, and a later successful retry replaces both."""
+    pb = Problems()
+    out = fresh_dir(ctx.path('imc_reexport'))
+    source = os.path.join(sound_inputs(ctx)['imc'], 'loop.imc')
+    wav, sidecar = 'loop.wav', 'loop.imap.txt'
+    for blocked, previous in ((sidecar, wav), (wav, sidecar)):
+        blocker = os.path.join(out, blocked)
+        os.mkdir(blocker)
+        old = b'previous export'
+        write(os.path.join(out, previous), old)
+        r = ctx.tool('--no-pause', 'imc', source, out)
+        sound_run(r, pb, allowed_rc=(1,), allow_errors=True, what='re-export with blocked ' + blocked)
+        pb.check(os.path.isdir(blocker), 'imc re-export removed the destination directory ' + blocked)
+        compare_files(read_tree(out), {previous: old}, 'imc re-export with blocked ' + blocked, pb)
+        pb.check(set(os.listdir(out)) == {blocked, previous}, 'imc re-export left unexpected files or folders')
+        out = fresh_dir(out)
+
+    write(os.path.join(out, wav), b'old audio')
+    write(os.path.join(out, sidecar), b'old map')
+    r = ctx.tool('--no-pause', 'imc', source, out)
+    if sound_run(r, pb, what='imc successful re-export'):
+        with open(source, 'rb') as track:
+            compare_files(read_tree(out), mf.imc_expected(track.read(), 'loop.imc'), 'imc successful re-export', pb)
+        pb.check(set(os.listdir(out)) == {wav, sidecar}, 'imc re-export left staging files or folders')
     pb.done()
 
 
@@ -2617,20 +2792,20 @@ def real_root(ctx):
     return disc_root
 
 
+def new_scratch_dir(parent, prefix):
+    if parent is not None:
+        parent = os.path.abspath(parent)
+        os.makedirs(parent, exist_ok=True)
+    return tempfile.mkdtemp(prefix=prefix, dir=parent)
+
+
 def real_work(ctx):
     def make():
-        base = ctx.args.real_work
-        if base:
-            os.makedirs(base, exist_ok=True)
-            work = tempfile.mkdtemp(prefix='tpmx-real-', dir=base)
-        else:
-            work = tempfile.mkdtemp(prefix='tpmx-real-')
+        parent = ctx.args.real_work or tempfile.gettempdir()
         src = os.environ.get('TPMX_SOURCE_DIR') or os.path.dirname(HERE)
-        if inside(work, src):
-            shutil.rmtree(work, ignore_errors=True)
-            raise Fail('refusing to write real game data inside the source tree (%s); set TPM_WORK' % work)
-        ctx.cache['real_cleanup'] = work
-        return work
+        if inside(parent, src):
+            raise Fail('refusing to write real game data inside the source tree (%s); set TPM_WORK' % parent)
+        return new_scratch_dir(parent, 'tpmx-real-')
     return ctx.memo('real_work', make)
 
 
@@ -3102,8 +3277,41 @@ def t_real_voice(ctx):
     print('    %d voice files decoded to WAV (%d samples)%s' % (
         t['wav'], t['samples'], '; PCM SHA-256 equal to the manifest in %d of %d' % (t['match'], len(man))
         if man is not None else '; no TPM_WV_MANIFEST, hashes not compared'))
-    shutil.rmtree(out, ignore_errors=True)
+    if not ctx.args.keep_real:
+        shutil.rmtree(out, ignore_errors=True)
     pb.done(summary=True)
+
+
+@test('runner.scratch_and_music_manifest')
+def t_runner_scratch_and_music_manifest(ctx):
+    # Exercise the CLI on just its real-music verifier with a tiny synthetic track.
+    # The caller's scratch parent must survive both success and failure.
+    pb = Problems()
+    with tempfile.TemporaryDirectory(prefix='tpmx-runner-check-') as root:
+        parent = os.path.join(root, 'caller')
+        sentinel = write(os.path.join(parent, 'owned.txt'), b'preserve')
+        music = os.path.join(root, 'inputs')
+        data, _ = mf.make_imc([[0] * 64], [('FRMT', 0, 1, 16, 22050, 1), ('STOP', 64)])
+        write(os.path.join(music, 'plain.imc'), data)
+        wav = mf.imc_expected(data, 'plain.imc')['plain.wav']
+        digest = pcm_sha256(wav)
+        manifest = os.path.join(root, 'music.tsv')
+        command = [sys.executable, '-I', os.path.abspath(__file__), '--suite', 'real',
+                   '-k', 'real.sound_music', '--exe', ctx.exe, '--music-dir', music,
+                   '--imc-manifest', manifest, '--work', parent, '--real-work', root]
+        for markers, status in [('\t', 0), ('12\t0', 1)]:
+            write(manifest, ('file\tsha256\tloop_frames\tend_marker_frame\n'
+                             'plain.imc\t%s\t%s\n' % (digest, markers)).encode('ascii'))
+            result = run(command, ctx.timeout)
+            sound_run(result, pb, allowed_rc=(status,), what='markerless music test')
+            if status:
+                for field in ('loop_frames', 'end_marker_frame'):
+                    pb.check(('missing map marker for ' + field).encode('ascii') in result.out,
+                             'missing expected %s did not fail the music check' % field)
+            if pb.check(os.path.isfile(sentinel), 'test runner removed a caller-owned file'):
+                with open(sentinel, 'rb') as f:
+                    pb.check(f.read() == b'preserve', 'test runner modified a caller-owned file')
+    pb.done()
 
 
 @test('real.sound_music', suite='real')
@@ -3121,7 +3329,7 @@ def t_real_music(ctx):
     run_pb = Problems()
     sound_run(r, run_pb, what='music on the music folder')
     pb.raw += run_pb.items
-    man, head = sound_manifest(ctx.args.imc_manifest) if ctx.args.imc_manifest else (None, [])
+    man = sound_manifest(ctx.args.imc_manifest)[0] if ctx.args.imc_manifest else None
     tracks = [n for n in os.listdir(folder) if n.lower().endswith('.imc') and os.path.isfile(os.path.join(folder, n))]
     t = {'match': 0, 'loops': 0, 'ends': 0, 'frames': 0, 'events': 0}
     for n in tracks:
@@ -3158,9 +3366,11 @@ def t_real_music(ctx):
             checks.update(intro_frames=dest, loop_frames=j - dest, tail_frames=fmt['frames'] - j)
         if ends:
             checks['end_marker_frame'] = ends[0][1]
-        for k, v in checks.items():
-            if k in head and row.get(k, '') != '':
-                pb.check(int(row[k]) == v, '%s: %s differs from the manifest' % (n, k))
+        for k in ('frames', 'header', 'intro_frames', 'loop_frames', 'tail_frames', 'end_marker_frame'):
+            if row.get(k, '') == '':
+                continue
+            if pb.check(k in checks, '%s: missing map marker for %s' % (n, k)):
+                pb.check(int(row[k]) == checks[k], '%s: %s differs from the manifest' % (n, k))
     pb.check(tracks, 'no *.IMC files in TPM_MUSIC_DIR')
     if man is not None:
         pb.check(t['match'] == len(man), '%d of the manifest\'s %d tracks match' % (t['match'], len(man)))
@@ -3168,7 +3378,8 @@ def t_real_music(ctx):
         len(tracks), t['frames'], t['events'], t['loops'], t['ends'],
         '; PCM SHA-256 equal to the manifest in %d of %d' % (t['match'], len(man)) if man is not None
         else '; no TPM_IMC_MANIFEST, hashes not compared'))
-    shutil.rmtree(out, ignore_errors=True)
+    if not ctx.args.keep_real:
+        shutil.rmtree(out, ignore_errors=True)
     pb.done(summary=True)
 
 
@@ -3219,15 +3430,15 @@ def main(argv=None):
     ap.add_argument('--helper', default=env('TPMX_B3D_HELPER'),
                     help='the unit_b3d_decompress program (default: next to the executable, under tests/)')
     ap.add_argument('--suite', choices=('synthetic', 'real', 'all'), default='all')
-    ap.add_argument('--work', default=None, help='scratch folder for synthetic outputs (default: '
-                    '$TPMX_TEST_TMP/run_tests, else a temporary folder)')
+    ap.add_argument('--work', default=None, help='parent of a new synthetic scratch folder '
+                    '(default: $TPMX_TEST_TMP or the system temporary directory)')
     ap.add_argument('--ref-exe', default=env('TPMX_REF_EXE'), help='a build of the original tool (TPMX_REF_EXE)')
     ap.add_argument('--ref-b3d-decompress', default=env('TPMX_REF_B3D_DECOMPRESS'),
                     help='a build of the original level decoder: PROG IN.B3D OUT.dec (TPMX_REF_B3D_DECOMPRESS)')
     ap.add_argument('--disc', default=env('TPM_DISC'), help='real disc root (TPM_DISC); real-data tests skip without it')
     ap.add_argument('--ref-manifest', default=env('TPM_REF_MANIFEST'), help='manifest of the original\'s output')
     ap.add_argument('--ref-undefined', default=env('TPM_REF_UNDEFINED'), help='files with masked tails (optional)')
-    ap.add_argument('--real-work', default=env('TPM_WORK'), help='folder for real-data dumps (outside the source tree)')
+    ap.add_argument('--real-work', default=env('TPM_WORK'), help='parent of a new real-data scratch folder (outside the source tree)')
     ap.add_argument('--voice-lab', default=env('TPM_VOICE_LAB'), help='your VOICE.LAB (TPM_VOICE_LAB)')
     ap.add_argument('--wv-manifest', default=env('TPM_WV_MANIFEST'),
                     help='manifest of the decoded voice files\' PCM SHA-256 (TPM_WV_MANIFEST)')
@@ -3256,13 +3467,8 @@ def main(argv=None):
     args.exe = os.path.abspath(args.exe)
     if not os.path.isfile(args.exe):
         ap.error('no executable at %s' % args.exe)
-    if args.work is None:
-        tmp = env('TPMX_TEST_TMP')
-        args.work = os.path.join(tmp, 'run_tests') if tmp else tempfile.mkdtemp(prefix='tpmx-tests-')
-    args.work = os.path.abspath(args.work)
-    if os.path.isdir(args.work):
-        shutil.rmtree(args.work)
-    os.makedirs(args.work)
+    args.work = new_scratch_dir(args.work if args.work is not None else env('TPMX_TEST_TMP') or None,
+                                'tpmx-tests-')
     ctx = Ctx(args)
     passed = failed = skipped = 0
     t_start = time.time()
@@ -3285,10 +3491,15 @@ def main(argv=None):
                 print('FAIL %s: %s: %s\n%s' % (name, type(e).__name__, e, traceback.format_exc()))
             sys.stdout.flush()
     finally:
-        real = ctx.cache.get('real_cleanup')
-        if real and not args.keep_real:
-            shutil.rmtree(real, ignore_errors=True)
-        if not args.keep and failed == 0:
+        real = ctx.cache.get('real_work')
+        if real:
+            if args.keep_real:
+                print('Real-data outputs kept at %s' % real)
+            else:
+                shutil.rmtree(real, ignore_errors=True)
+        if args.keep or failed:
+            print('Synthetic work directory kept at %s' % args.work)
+        else:
             shutil.rmtree(args.work, ignore_errors=True)
     print('run_tests: %d passed, %d skipped, %d failed (%.0f s)' % (passed, skipped, failed, time.time() - t_start))
     if failed:

@@ -49,8 +49,12 @@ ifneq ($(findstring mingw,$(TARGET_TRIPLE)),)
   PLATFORM_LDFLAGS += -static
 endif
 # 32-bit x86: SSE2 single-precision arithmetic like MSVC's /arch:SSE2, not x87 extended precision.
+# Check both the target triple and preprocessor (e.g. x86_64-linux-gnu with CXXFLAGS=-m32).
 ARCHFLAGS :=
+IS_I386 := $(shell printf '' | $(CXX) $(CXXFLAGS) -E -dM - 2>/dev/null | grep -c '^#define __i386__ ')
 ifneq ($(filter i386% i486% i586% i686%,$(TARGET_TRIPLE)),)
+  ARCHFLAGS := -msse2 -mfpmath=sse
+else ifeq ($(IS_I386),1)
   ARCHFLAGS := -msse2 -mfpmath=sse
 endif
 
@@ -106,7 +110,7 @@ $(UNSHIELD_LIB): $(UNSHIELD_OBJS)
 	$(AR) rcs $@ $^
 
 # The vendored code is kept as upstream wrote it (std::tm aggregate initialisation). Its header
-# checks are reported errors in the fork, not assert()s, so NDEBUG builds are fine.
+# checks report errors instead of calling assert(), so NDEBUG builds are fine.
 $(UNSHIELD_OBJS): WARN += -Wno-missing-field-initializers
 
 $(BUILD)/obj/%.o: %.cpp

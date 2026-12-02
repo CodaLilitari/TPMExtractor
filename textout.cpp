@@ -6,8 +6,10 @@
 
 #include "platform.h"
 
+#include <climits>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 #include <vector>
 
 namespace tpmx {
@@ -396,13 +398,17 @@ void vformat_append(std::string& out, const char* fmt, va_list ap)
             int w = va_arg(ap, int);
             if (w < 0) {
                 sp.left = true;
-                w = -w;
+                const unsigned uw = 0u - (unsigned)w;
+                sp.width = uw > (unsigned)INT_MAX ? INT_MAX : (int)uw;
+            } else {
+                sp.width = w;
             }
-            sp.width = w;
             ++p;
         } else {
-            while (*p >= '0' && *p <= '9')
-                sp.width = sp.width * 10 + (*p++ - '0');
+            while (*p >= '0' && *p <= '9') {
+                const int d = *p++ - '0';
+                sp.width = sp.width > (INT_MAX - d) / 10 ? INT_MAX : sp.width * 10 + d;
+            }
         }
         if (*p == '.') {
             ++p;
@@ -412,8 +418,10 @@ void vformat_append(std::string& out, const char* fmt, va_list ap)
                 ++p;
             } else {
                 sp.prec = 0;
-                while (*p >= '0' && *p <= '9')
-                    sp.prec = sp.prec * 10 + (*p++ - '0');
+                while (*p >= '0' && *p <= '9') {
+                    const int d = *p++ - '0';
+                    sp.prec = sp.prec > (INT_MAX - d) / 10 ? INT_MAX : sp.prec * 10 + d;
+                }
             }
         }
         enum { L_NONE, L_HH, L_H, L_L, L_LL, L_Z, L_J, L_T, L_BIG } len = L_NONE;
@@ -479,7 +487,7 @@ void vformat_append(std::string& out, const char* fmt, va_list ap)
             case L_LL: v = va_arg(ap, unsigned long long); break;
             case L_Z: v = (unsigned long long)va_arg(ap, size_t); break;
             case L_J: v = (unsigned long long)va_arg(ap, uintmax_t); break;
-            case L_T: v = (unsigned long long)va_arg(ap, ptrdiff_t); break;
+            case L_T: v = (unsigned long long)va_arg(ap, std::make_unsigned<ptrdiff_t>::type); break;
             default: v = va_arg(ap, unsigned int); break;
             }
             const unsigned base = conv == 'u' ? 10u : conv == 'o' ? 8u : 16u;

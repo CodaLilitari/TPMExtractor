@@ -352,7 +352,7 @@ local int decomp(struct state *s)
             /* copy length bytes from distance bytes back */
             do {
                 to = s->out + s->next;
-                if (s->next < dist) {   /* source wraps around the window (fork) */
+                if (s->next < dist) {   /* source wraps around the window (TPMExtractor) */
                     from = to + (MAXWIN - dist);
                     copy = dist;
                 }

@@ -17,6 +17,12 @@ fork" notice near the top; new files say so in their header.
 
 ## Unreleased (0.1.0-dev)
 
+### Reviewed extractor updates
+
+- Synced the extractor and its regression tests with [upstream proposal #4](https://github.com/bahstrike/TPMExtractor/pull/4) at `e9afb32`.
+- Repeated disc extraction now converts the BAFs written by the current run. Failed writes preserve earlier paired exports. The suite covers multi-node BAFs, repeated conversions, geometry naming and VIMA/iMUSE output.
+- The real-data test runner creates owned scratch directories, retains requested sound data and checks expected loop and end markers. The fork keeps its packaging workflow and the attribution in its generated iMUSE text.
+
 ### Compatibility
 
 - `tpmextractor DiscDir DumpDir` works as before.

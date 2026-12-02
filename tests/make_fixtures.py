@@ -1189,7 +1189,7 @@ DEFAULT_SCALE = 0.2
 
 
 def fmt_f(x):
-    """C "%f" of a double, as the fork's formatter prints it (round half to even; NaN spellings
+    """C "%f" of a double, as TPMExtractor's formatter prints it (round half to even; NaN spellings
     follow the Windows CRT: "-nan(ind)" for the x86 default NaN)."""
     if math.isnan(x):
         bits = struct.unpack('<Q', struct.pack('<d', x))[0]
@@ -1221,7 +1221,7 @@ def _cstr(b):
 
 
 class _Fread:
-    """fread() over bytes. A short read copies what is left and zero-fills the rest (the fork
+    """fread() over bytes. A short read copies what is left and zero-fills the rest (TPMExtractor
     zeroes every destination first; the original left it uninitialised)."""
 
     def __init__(self, data):
@@ -1531,7 +1531,7 @@ def legacy_baf_outputs(data, scale=DEFAULT_SCALE, angles='raw', fallback_palette
     undefined_tail) in write order; a later write to a name equal ignoring case replaces the
     earlier content and keeps the first spelling (NTFS). undefined_tail marks debug files whose
     last 64-byte read hit the end of the file: the original printed uninitialised memory there,
-    the fork prints zeros.
+    TPMExtractor prints zeros.
     The optional arguments describe default-mode variations (scale, angle mode, padded BMP rows,
     --no-mat16, --no-bmp, --no-debug-dumps, a fallback palette); the defaults are --legacy."""
     r = _Fread(data)
@@ -2131,7 +2131,7 @@ def shapes_file():
 #            reports the version 294 header itself, and the geometry is then not attempted);
 #   'face'   exported, with the polygons in detail untextured;
 #   'warn'   exported unchanged, with a warning.
-# m01..m15 are the level-geometry specification's mutation tests; x01..x05 the fork's own rules
+# m01..m15 are the level-geometry specification's mutation tests; x01..x05 TPMExtractor's own rules
 # (a non-finite vertex and a version below 278 are refused; a version from 278 to 292 is read
 # with a warning; a quad with the triangle UV flag and a non-finite UV make a face untextured).
 SHAPES_MUTATIONS = [
@@ -2171,7 +2171,7 @@ def shapes_mutant(patch):
 # ---------------------------------------------------------------------------- the geometry model
 #
 # An independent model of the tool's level geometry decoder and OBJ/MTL writer, written from the
-# fork's level-geometry specification. The tool must write exactly level_geometry_files(), and
+# TPMExtractor's level-geometry specification. The tool must write exactly level_geometry_files(), and
 # refuse a level's geometry exactly where decode_geometry() raises GeometryError (same offset).
 
 GEOM_MIN_VERSION = 278          # older levels store their polygon records in another layout
@@ -3337,7 +3337,7 @@ def sound_printable(b):
 
 def imc_map_lines(events, hb, data_bytes, rate, ch, label):
     fb = 2 * ch
-    out = ['# iMUSE map of %s, written by TPMExtractor (fork)' % sound_printable(label),
+    out = ['# iMUSE map of %s, written by TPMExtractor' % sound_printable(label),
            '# Positions are frames of the audio: (byte position in the decoded stream - header bytes) / frame bytes.',
            'format\tframes=%d\trate=%d\tchannels=%d\tbits=16\tframe_bytes=%d\theader_bytes=%d'
            % (data_bytes // fb, rate, ch, fb, hb),
@@ -3619,6 +3619,8 @@ def imuse_model(data, label):
     size = len(data)
     if data[:2] != b'MZ':
         raise SoundError(0, 'no MZ')
+    if size < 0x3C:
+        raise SoundError(0, 'PE offset')
     _need(data, 0x3C, 4, 0)
     pe = struct.unpack_from('<I', data, 0x3C)[0]
     if pe + 24 > size:
@@ -3627,13 +3629,19 @@ def imuse_model(data, label):
         raise SoundError(pe, 'no PE')
     nsec, = struct.unpack_from('<H', data, pe + 6)
     optsz, = struct.unpack_from('<H', data, pe + 20)
+    if optsz < 32:
+        raise SoundError(pe + 20, 'optional header size')
     opt = pe + 24
     _need(data, opt, 2, 0)
     magic, = struct.unpack_from('<H', data, opt)
     if magic == 0x10B:
+        if size < opt + 28:
+            raise SoundError(opt + 2, 'image base')
         _need(data, opt + 28, 4, 0)
         base, = struct.unpack_from('<I', data, opt + 28)
     elif magic == 0x20B:
+        if size < opt + 24:
+            raise SoundError(opt + 2, 'image base')
         _need(data, opt + 24, 8, 0)
         base, = struct.unpack_from('<Q', data, opt + 24)
     else:
@@ -3711,7 +3719,7 @@ def imuse_model(data, label):
     def resolve(key):
         return -1 if not key or key not in keys else keys.index(key)
     unmatched = sum(1 for r in states + seqs if r[0] and resolve(r[0]) < 0)
-    out = ['# iMUSE music tables of %s, written by TPMExtractor (fork)' % sound_printable(label),
+    out = ['# iMUSE music tables of %s, written by TPMExtractor' % sound_printable(label),
            '# states: %d records at file offset 0x%X (address 0x%X)' % (len(states), st, addr(st)),
            '# sequences: %d records at file offset 0x%X (address 0x%X)' % (len(seqs), sq, addr(sq)),
            '# files: %d records at file offset 0x%X (address 0x%X)' % (len(files), f_at, addr(f_at)),
@@ -3743,7 +3751,7 @@ def imuse_mutants():
            ('dll_gap8', make_imuse_dll(states, seqs, files, gap=8)[0]),
            ('dll_gap80', make_imuse_dll(states, seqs, files, gap=80)[0]),
            ('dll_nodecoy', make_imuse_dll(decoy=False)[0])]
-    out += [('dll_' + k, d) for k, d in _cuts(good, [0, 1, 0x3D, 0x90, 0x100, at['state'] + 76 * 40,
+    out += [('dll_' + k, d) for k, d in _cuts(good, [0, 1, 0x10, 0x3D, 0x90, 0xA2, 0x100, at['state'] + 76 * 40,
                                                      at['file'] + 64 * 100])]
     def patch(name, off, raw):
         b = bytearray(good)
@@ -3754,6 +3762,7 @@ def imuse_mutants():
     patch('pesig', 0x80, b'PX')
     patch('magic', 0x98, b'\x00\x00')
     patch('nsec', 0x86, struct.pack('<H', 200))
+    patch('optsz', 0x94, struct.pack('<H', 20))
     patch('trans', at['state'] + 76 * 30 + 32, struct.pack('<I', 99))
     patch('symbol', at['sequence'] + 76 * 20 + 40, b'\x01')
     patch('filekey', at['file'] + 64 * 50, b'\x7F')

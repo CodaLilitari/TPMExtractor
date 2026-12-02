@@ -109,8 +109,11 @@ std::vector<Section> pe_sections(BinReader& r, uint64_t& image_base)
     const size_t nsec_at = r.pos();
     const uint16_t nsec = r.u16();
     r.skip(12);
+    const size_t opt_size_at = r.pos();
     const uint16_t opt_size = r.u16();
     r.skip(2);  // characteristics
+    if (opt_size < 32)
+        r.fail_at(opt_size_at, format("optional header size %u is too small", opt_size));
     const size_t opt = r.pos();
     const uint16_t magic = r.u16();
     if (magic == 0x10B) {

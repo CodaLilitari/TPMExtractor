@@ -58,6 +58,7 @@
 #include <cstring>
 #include <exception>
 #include <limits>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -236,7 +237,8 @@ bool write_preview_and_mat16(const std::string& szdump, const std::string& baf, 
                              int width, int height, bool trans, const std::vector<uint8_t>& pix, const Palette& pal,
                              const Options& opts, BmpRows rows)
 {
-	if (width < 1 || height < 1 || pix.size() < (size_t)width * (size_t)height)
+	if (width < 1 || height < 1 || width > kBmpMaxDimension || height > kBmpMaxDimension ||
+		(uint64_t)width * (uint64_t)height > pix.size())
 	{
 		log::error("%s: material %s: texture %dx%d has %u bytes of pixels; not exported\n", baf.c_str(),
 			matName.c_str(), width, height, (unsigned)pix.size());
@@ -530,7 +532,11 @@ int64_t legacy_mip_bytes(const LegacyReader& f, size_t at, const tMAT_TextureDat
 	return (int64_t)(texels * bits / 8);
 }
 
-void legacy_loadmodel(LegacyReader& f, const std::string& szdump, const std::string& baf, int nNumMats,
+// Internal sentinel to stop the sequential legacy read immediately after out_path() has already
+// logged an unsafe output name (avoids a duplicate error from process_baf's catch block).
+struct LegacyAbort {};
+
+bool legacy_loadmodel(LegacyReader& f, const std::string& szdump, const std::string& baf, int nNumMats,
                       const std::vector<std::string>& pszMatNames, float worldScale, const Options& opts)
 {
 	char modelName[32] = {0};
@@ -539,11 +545,25 @@ void legacy_loadmodel(LegacyReader& f, const std::string& szdump, const std::str
 
 	std::string modelfile;
 	if (!out_path(szdump, modelNameStr, baf, modelfile))
-		throw std::runtime_error("unsafe model name");
-	std::string modelfile2 = modelfile + ".txt";
+		throw LegacyAbort();
+	std::string err;
+	bool ok = true;
 	TextWriter mf;
 	if (opts.debug_dumps)
-		mf.open(modelfile2);
+	{
+		std::string modelfile2;
+		if (!out_path(szdump, modelNameStr + ".txt", baf, modelfile2))
+		{
+			ok = false;
+			mf.discard();
+		}
+		else if (!mf.open(modelfile2, &err))
+		{
+			log::error("%s\n", err.c_str());
+			ok = false;
+			mf.discard();
+		}
+	}
 	else
 		mf.discard();
 
@@ -806,7 +826,7 @@ void legacy_loadmodel(LegacyReader& f, const std::string& szdump, const std::str
 	mf.printf("---------------------------------------------------------\n");
 	{
 		// At the end of the file this read returns nothing; the original then printed
-		// uninitialised stack memory, different on every run. The fork prints zeros there.
+		// uninitialised stack memory, different on every run. Zero-fill instead.
 		int32_t tail[16] = {0};
 		f.read(tail, 4 * 16);
 
@@ -817,16 +837,18 @@ void legacy_loadmodel(LegacyReader& f, const std::string& szdump, const std::str
 	}
 
 
-	std::string err;
 	if (!mf.close(&err))
+	{
 		log::error("%s\n", err.c_str());
+		ok = false;
+	}
 
 
 
 	if (!mf.open(modelfile, &err))
 	{
 		log::error("%s\n", err.c_str());
-		return;
+		return false;
 	}
 	mf.printf("# MODEL '%s' created with TPMExtractor\n", modelNameStr.c_str());
 	mf.printf("\n");
@@ -957,10 +979,14 @@ void legacy_loadmodel(LegacyReader& f, const std::string& szdump, const std::str
 	}
 	mf.printf("\n");
 	if (!mf.close(&err))
+	{
 		log::error("%s\n", err.c_str());
+		ok = false;
+	}
+	return ok;
 }
 
-void legacy_loadkey(LegacyReader& f, const std::string& szdump, const std::string& baf, float worldScale, const Options& opts)
+bool legacy_loadkey(LegacyReader& f, const std::string& szdump, const std::string& baf, float worldScale, const Options& opts)
 {
 	KEYHEADER keyhdr;
 	memset(&keyhdr, 0, sizeof keyhdr);
@@ -970,11 +996,25 @@ void legacy_loadkey(LegacyReader& f, const std::string& szdump, const std::strin
 
 	std::string keyfile;
 	if (!out_path(szdump, keyName, baf, keyfile))
-		throw std::runtime_error("unsafe key name");
-	std::string keyfile2 = keyfile + ".txt";
+		throw LegacyAbort();
+	std::string err;
+	bool ok = true;
 	TextWriter mf;
 	if (opts.debug_dumps)
-		mf.open(keyfile2);
+	{
+		std::string keyfile2;
+		if (!out_path(szdump, keyName + ".txt", baf, keyfile2))
+		{
+			ok = false;
+			mf.discard();
+		}
+		else if (!mf.open(keyfile2, &err))
+		{
+			log::error("%s\n", err.c_str());
+			ok = false;
+			mf.discard();
+		}
+	}
 	else
 		mf.discard();
 
@@ -1058,9 +1098,11 @@ void legacy_loadkey(LegacyReader& f, const std::string& szdump, const std::strin
 	}*/
 
 
-	std::string err;
 	if (!mf.close(&err))
+	{
 		log::error("%s\n", err.c_str());
+		ok = false;
+	}
 
 
 
@@ -1071,7 +1113,7 @@ void legacy_loadkey(LegacyReader& f, const std::string& szdump, const std::strin
 	if (!mf.open(keyfile, &err))
 	{
 		log::error("%s\n", err.c_str());
-		return;
+		return false;
 	}
 
 	mf.printf("# KEYFRAME '%s' created with TPMExtractor\n", keyName.c_str());
@@ -1114,7 +1156,11 @@ void legacy_loadkey(LegacyReader& f, const std::string& szdump, const std::strin
 
 
 	if (!mf.close(&err))
+	{
 		log::error("%s\n", err.c_str());
+		ok = false;
+	}
+	return ok;
 }
 
 bool legacy_dumpbaf(const std::string& szfile, const std::vector<uint8_t>& data, const std::string& szdump,
@@ -1336,21 +1382,28 @@ bool legacy_dumpbaf(const std::string& szfile, const std::vector<uint8_t>& data,
 
 
 
-	// time for models!
-	if (numModels > 0)
-		f.check_count(numModels, kLegacyModelBytes, "model");
-	for (int modelIndex = 0; modelIndex < numModels; modelIndex++)
+	try
 	{
-		legacy_loadmodel(f, szdump, szfile, numMats, pszMatNames, worldScale, opts);
+		// time for models!
+		if (numModels > 0)
+			f.check_count(numModels, kLegacyModelBytes, "model");
+		for (int modelIndex = 0; modelIndex < numModels; modelIndex++)
+		{
+			ok = legacy_loadmodel(f, szdump, szfile, numMats, pszMatNames, worldScale, opts) && ok;
+		}
+
+
+		// time for keys!
+		if (numKeys > 0)
+			f.check_count(numKeys, sizeof(KEYHEADER), "key");
+		for (int keyIndex = 0; keyIndex < numKeys; keyIndex++)
+		{
+			ok = legacy_loadkey(f, szdump, szfile, worldScale, opts) && ok;
+		}
 	}
-
-
-	// time for keys!
-	if (numKeys > 0)
-		f.check_count(numKeys, sizeof(KEYHEADER), "key");
-	for (int keyIndex = 0; keyIndex < numKeys; keyIndex++)
+	catch (const LegacyAbort&)
 	{
-		legacy_loadkey(f, szdump, szfile, worldScale, opts);
+		return false;
 	}
 
 
@@ -1441,9 +1494,9 @@ const jk::ColorMetric kMat8Metric = jk::ColorMetric::Redmean;  // as build_cmp's
 // with --palette) can only use the colours of the one palette JK draws with.
 const double kMat8RemapWarnError = 48.0;
 
-// Model RADIUS covering the keys (BafExtras::animated_radius): frames sampled per key, and a
+// Model RADIUS covering the keys (BafExtras::animated_radius): exact poses per key, and a
 // budget of vertex transforms per BAF that bounds the work on malformed files.
-const uint32_t kAnimatedRadiusMaxFramesPerKey = 4096;
+const uint32_t kAnimatedRadiusMaxPosesPerKey = 4096;
 const uint64_t kAnimatedRadiusBudget = 400000000ull;
 
 // InsertOffsetMode::Auto re-roots a model by node 0's z rounded to 1/kAutoRerootSteps of a model
@@ -2300,10 +2353,70 @@ void rest_pose(const ModelOut& g, std::vector<Vec3d>& pos, std::vector<Vec3d>& r
 	}
 }
 
+// Conservative bound when evaluating each changing pose would exceed the work limit.
+// Rotations preserve lengths. For each joint, the norm of its linearly translated
+// position is largest at an endpoint of its active interval.
+double bounded_animated_extent(const Baf& b, const ModelOut& g)
+{
+	const auto& nodes = b.model.nodes;
+	std::vector<double> translation(nodes.size());
+	for (size_t j = 0; j < nodes.size(); ++j) {
+		const Vec3f p = g.node_pos[j];
+		translation[j] = length(p.x, p.y, p.z);
+	}
+	for (const BafKey& k : b.keys) {
+		const double last = std::max<uint32_t>(1, k.num_frames) - 1;
+		for (size_t j = 0; j < std::min(nodes.size(), k.joints.size()); ++j) {
+			const auto& entries = k.joints[j].entries;
+			for (size_t i = 0; i < entries.size(); ++i) {
+				const BafEntry& en = entries[i];
+				const Vec3f p = entry_pos_out(en, j == 0, g);
+				const Vec3f d = scaled(en.dpos, g.scale);
+				const double frame = float_to_int(en.frame);
+				const double end = i + 1 == entries.size() ? last :
+					std::clamp<double>(float_to_int(entries[i + 1].frame), 0.0, last);
+				for (double t : {i == 0 ? 0.0 : frame, end}) {
+					const double dt = (en.flags & 1) ? t - frame : 0.0;
+					// KEY positions and deltas are printed to six decimal places.
+					const double allowance = 1e-6 * (1.0 + ((d.x || d.y || d.z) ? std::fabs(dt) : 0.0));
+					const double bound = length(p.x + dt * d.x, p.y + dt * d.y, p.z + dt * d.z) + allowance;
+					translation[j] = std::max(translation[j], bound);
+				}
+			}
+		}
+	}
+
+	// Accumulate the bounds along the same validated hierarchy as world_matrices.
+	struct Item { size_t node; double parent_extent; };
+	std::vector<Item> stack(1, Item{0, 0.0});
+	double best = 0.0;
+	while (!stack.empty()) {
+		const Item item = stack.back();
+		stack.pop_back();
+		const BafNode& node = nodes[item.node];
+		const Vec3f pivot = g.node_pivot[item.node];
+		double origin = item.parent_extent + translation[item.node] + length(pivot.x, pivot.y, pivot.z);
+		if (node.parent >= 0) {
+			const Vec3f pp = g.node_pivot[(size_t)node.parent];
+			origin += length(pp.x, pp.y, pp.z);
+		}
+		if (node.mesh >= 0 && !g.verts[(size_t)node.mesh].empty())
+			best = std::max(best, origin + g.mesh_radius[(size_t)node.mesh]);
+		int32_t c = node.child;
+		for (int32_t child = 0; child < node.num_children; ++child) {
+			stack.push_back(Item{(size_t)c, origin});
+			c = nodes[(size_t)c].sibling;
+		}
+	}
+	return best;
+}
+
 // Largest distance over the BAF's keys (integer frames; JK extrapolates the entry at or before
 // each frame by its deltas, which are absolute values in the hierarchy's own space).
-double animated_extent(const Baf& b, const ModelOut& g, const Options& opts, uint64_t& work, bool& truncated)
+double animated_extent(const Baf& b, const ModelOut& g, const Options& opts, uint64_t& work, bool& bounded)
 {
+	if (!g.any_vertex)
+		return 0.0;
 	const std::vector<BafNode>& nodes = b.model.nodes;
 	std::vector<Vec3d> rest_p, rest_r, pos, rot;
 	rest_pose(g, rest_p, rest_r);
@@ -2312,28 +2425,38 @@ double animated_extent(const Baf& b, const ModelOut& g, const Options& opts, uin
 	double best = 0;
 	for (const BafKey& k : b.keys)
 	{
-		const uint32_t frames = std::max<uint32_t>(1, k.num_frames);
-		const uint32_t step = frames > kAnimatedRadiusMaxFramesPerKey ? (frames + kAnimatedRadiusMaxFramesPerKey - 1) /
-			kAnimatedRadiusMaxFramesPerKey : 1;
-		for (uint32_t t = 0; t < frames; t += step)
+		const uint64_t frames = std::max<uint32_t>(1, k.num_frames);
+		uint32_t poses = 0;
+		const size_t nj = std::min(k.joints.size(), nodes.size());
+		std::vector<size_t> cursor(nj, 0);
+		for (uint64_t t = 0; t < frames;)
 		{
-			if (work > kAnimatedRadiusBudget)
+			if (++poses > kAnimatedRadiusMaxPosesPerKey || work > kAnimatedRadiusBudget)
 			{
-				truncated = true;
-				return best;
+				bounded = true;
+				return std::max(best, bounded_animated_extent(b, g));
 			}
+			uint64_t next = frames;
+			work += nodes.size() + 1;
 			pos = rest_p;
 			rot = rest_r;
-			for (size_t j = 0; j < k.joints.size() && j < nodes.size(); j++)
+			for (size_t j = 0; j < nj; j++)
 			{
 				const std::vector<BafEntry>& es = k.joints[j].entries;
 				if (es.empty())
 					continue;
-				size_t e = 0;
-				while (e + 1 < es.size() && (double)es[e + 1].frame <= (double)t)
+				size_t& e = cursor[j];
+				while (e + 1 < es.size() && float_to_int(es[e + 1].frame) <= (int64_t)t)
 					e++;
+				// Between entries without deltas the pose is constant. Jump to the
+				// next entry, using the integer frame numbers written to the KEY.
+				if (e + 1 < es.size())
+					next = std::min(next, (uint64_t)float_to_int(es[e + 1].frame));
 				const BafEntry& en = es[e];
-				const double dt = (double)t - (double)en.frame;
+				if (((en.flags & 1) && (en.dpos.x || en.dpos.y || en.dpos.z)) ||
+					((en.flags & 2) && (en.drot.x || en.drot.y || en.drot.z)))
+					next = t + 1;
+				const double dt = (double)t - float_to_int(en.frame);
 				const Vec3f p = entry_pos_out(en, j == 0, g);
 				const Vec3f dp = scaled(en.dpos, g.scale);
 				pos[j].x = p.x + ((en.flags & 1) ? dp.x * dt : 0.0);
@@ -2349,6 +2472,7 @@ double animated_extent(const Baf& b, const ModelOut& g, const Options& opts, uin
 			extent(nodes, g, world, reached, d, zmin, any, work);
 			if (any && d > best)
 				best = d;
+			t = next;
 		}
 	}
 	return best;
@@ -2448,10 +2572,10 @@ void compute_model(const Baf& b, const Options& opts, const BafExtras& extras, M
 		(opts.radius.mode == RadiusMode::Computed && opts.insert_offset.mode == InsertOffsetMode::Auto && g.reroot);
 	if (computed && animated)
 	{
-		bool truncated = false;
-		const double a = animated_extent(b, g, opts, work, truncated);
-		if (truncated)
-			log::warn("%s: the animated radius covers only part of the keys (work limit)\n", b.file.c_str());
+		bool bounded = false;
+		const double a = animated_extent(b, g, opts, work, bounded);
+		if (bounded)
+			log::warn("%s: using a conservative animated radius (exact pose work limit)\n", b.file.c_str());
 		if (a > extent_for_radius)
 		{
 			log::verbose("%s: animation reaches %f, %.3f x the rest pose\n", b.file.c_str(), a,
@@ -2843,29 +2967,15 @@ bool write_key(const std::string& path, const BafKey& k, const ModelOut& g, cons
 	return close_text(mf);
 }
 
-// --palette as a JK colormap: its palette and the "glowing" indices a remapped texel must avoid
-// (they ignore lighting). Loaded once per run; a raw .pal has no light table, so nothing glows.
-struct TargetPalette
+// --palette as a JK colormap: the "glowing" indices a remapped texel must avoid (they ignore
+// lighting). A raw .pal has no light table, so nothing glows.
+jk::IndexSet load_palette_glow(const std::string& path)
 {
-	std::string path;
-	bool loaded = false;
-	jk::IndexSet glow;
-};
-
-const jk::IndexSet& palette_glow(const std::string& path)
-{
-	static TargetPalette cache;
-	if (!cache.loaded || cache.path != path)
-	{
-		cache = TargetPalette();
-		cache.path = path;
-		cache.loaded = true;
-		jk::Cmp cmp;
-		std::string err;
-		if (!path.empty() && jk::read_cmp(path, cmp, &err))
-			cache.glow = jk::glow_indices(cmp);
-	}
-	return cache.glow;
+	jk::Cmp cmp;
+	std::string err;
+	if (!path.empty() && jk::read_cmp(platform::find_ci(path), cmp, &err))
+		return jk::glow_indices(cmp);
+	return jk::IndexSet();
 }
 
 bool is_pow2_side(int v) { return v >= 1 && v <= jk::kMat8MaxDimension && (v & (v - 1)) == 0; }
@@ -2902,6 +3012,14 @@ bool write_mat8_file(const std::string& path, const BafMaterial& m, const Palett
 			(unsigned)m.textures.size(), jk::kMat8MaxCels);
 		return false;
 	}
+	jk::IndexSet non_zero = allowed;
+	non_zero.reset(0);
+	if (non_zero.none())
+	{
+		log::error_at(baf, m.offset, "material %s: no palette index other than 0 is allowed\n",
+			warn_name(m.name).c_str());
+		return false;
+	}
 	const bool same_palette = memcmp(src.c, dst.c, sizeof src.c) == 0;
 	jk::Mat8 mat;
 	for (const BafTexture& t : m.textures)
@@ -2921,9 +3039,12 @@ bool write_mat8_file(const std::string& path, const BafMaterial& m, const Palett
 		if (same_palette)
 		{
 			for (int i = 0; i < 256; i++)
-				table[(size_t)i] = (uint8_t)i;
-			if (!out.masked)
-				table[0] = jk::nearest_index(dst, dst.c[0], allowed, kMat8Metric);
+			{
+				if ((i == 0 && out.masked) || allowed.test((size_t)i))
+					table[(size_t)i] = (uint8_t)i;
+				else
+					table[(size_t)i] = jk::nearest_index(dst, dst.c[i], allowed, kMat8Metric);
+			}
 		}
 		else
 			table = jk::remap_table(src, dst, allowed, out.masked, kMat8Metric);
@@ -2961,7 +3082,7 @@ bool write_mat8_file(const std::string& path, const BafMaterial& m, const Palett
 	std::string err;
 	if (!jk::write_mat8(path, mat, &err))
 	{
-		log::error("%s: %s\n", path.c_str(), err.c_str());
+		log::error("%s\n", err.c_str());
 		return false;
 	}
 	return true;
@@ -2975,23 +3096,35 @@ std::string lower_ascii(std::string s)
 	return s;
 }
 
-// The 8-bit MAT names: "<name minus its last 4 characters>8.mat", unless a raw MAT of the same
-// BAF already has that name (none on the retail disc); then "<base>8_<n>.mat".
+// The 8-bit MAT names: "<name minus its last 4 characters>8.mat", unless a raw MAT or an earlier
+// distinct material's 8-bit MAT of the same BAF already takes that name (none on the retail disc);
+// then "<base>8_<n>.mat". Duplicate identical material names in the same BAF reuse the same 8-bit
+// MAT name, matching legacy output.
 std::vector<std::string> mat8_names(const Baf& b)
 {
-	std::set<std::string> raw;
+	std::set<std::string> used;
 	for (const BafMaterial& m : b.mats)
-		raw.insert(lower_ascii(m.name));
+		used.insert(lower_ascii(m.name));
+	std::map<std::string, std::string> assigned;
 	std::vector<std::string> out;
 	for (const BafMaterial& m : b.mats)
 	{
+		const std::string low = lower_ascii(m.name);
+		const auto it = assigned.find(low);
+		if (it != assigned.end())
+		{
+			out.push_back(it->second);
+			continue;
+		}
 		const std::string base = m.name.size() >= 4 ? m.name.substr(0, m.name.size() - 4) : m.name;
 		std::string name = base + kMat8Suffix;
-		for (int n = 2; raw.count(lower_ascii(name)); n++)
+		for (int n = 2; used.count(lower_ascii(name)); n++)
 			name = base + format("8_%d.mat", n);
 		if (name != base + kMat8Suffix)
-			log::warn_at(b.file, m.offset, "material %s: %s is the name of a raw MAT here; the 8-bit MAT is %s\n",
+			log::warn_at(b.file, m.offset, "material %s: %s is already taken here; the 8-bit MAT is %s\n",
 				warn_name(m.name).c_str(), (base + kMat8Suffix).c_str(), name.c_str());
+		used.insert(lower_ascii(name));
+		assigned.emplace(low, name);
 		out.push_back(name);
 	}
 	return out;
@@ -3024,9 +3157,14 @@ bool write_retail_cmp(const std::string& szdump, const std::string& name, const 
 	if (!out_path(szdump, name, baf, path))
 		return false;
 	jk::Cmp cmp;
-	if (!jk::build_cmp(pal, jk::CmpBuildOptions(), cmp, &why) || !jk::write_cmp(path, cmp, &why))
+	if (!jk::build_cmp(pal, jk::CmpBuildOptions(), cmp, &why))
 	{
 		log::error("%s: %s\n", path.c_str(), why.c_str());
+		return false;
+	}
+	if (!jk::write_cmp(path, cmp, &why))
+	{
+		log::error("%s\n", why.c_str());
 		return false;
 	}
 	return true;
@@ -3073,7 +3211,7 @@ bool default_dumpbaf(const std::string& szfile, const std::vector<uint8_t>& data
 	allowed.set();
 	allowed.reset(0);
 	if (fallback_palette)
-		allowed &= ~palette_glow(opts.palette);
+		allowed &= ~(extras.fallback_glow ? *extras.fallback_glow : load_palette_glow(opts.palette));
 	const std::vector<std::string> names8 = mat8_names(b);
 
 	std::vector<std::string> mat_list;
@@ -3115,19 +3253,21 @@ bool default_dumpbaf(const std::string& szfile, const std::vector<uint8_t>& data
 		if (opts.mat8)
 		{
 			double error = 0.0;
-			if (out_path(szdump, names8[i], szfile, path))
-				ok = write_mat8_file(path, m, pal, mat8_palette, allowed, szfile, error) && ok;
-			else
-				ok = false;
-			log::debug("%s: material %s: mean colour error %.1f in %s\n", szfile.c_str(), warn_name(m.name).c_str(), error,
-				names8[i].c_str());
-			if (error > kMat8RemapWarnError)
+			const bool mat8_ok = out_path(szdump, names8[i], szfile, path) &&
+				write_mat8_file(path, m, pal, mat8_palette, allowed, szfile, error);
+			ok = mat8_ok && ok;
+			if (mat8_ok)
 			{
-				off_colour++;
-				if (error > worst_error)
+				log::debug("%s: material %s: mean colour error %.1f in %s\n", szfile.c_str(),
+					warn_name(m.name).c_str(), error, names8[i].c_str());
+				if (error > kMat8RemapWarnError)
 				{
-					worst_error = error;
-					worst_mat = m.name;
+					off_colour++;
+					if (error > worst_error)
+					{
+						worst_error = error;
+						worst_mat = m.name;
+					}
 				}
 			}
 		}
@@ -3152,16 +3292,22 @@ bool default_dumpbaf(const std::string& szfile, const std::vector<uint8_t>& data
 			out_path(szdump, scaled_name(b.model.name, g.name_suffix), szfile, out_name);
 		if (name_ok && opts.debug_dumps)
 		{
-			TextWriter mf;
-			if (mf.open(path + ".txt", &why))
-			{
-				dump_model_text(mf, b);
-				ok = close_text(mf) && ok;
-			}
+			std::string txt_path;
+			if (!out_path(szdump, b.model.name + ".txt", szfile, txt_path))
+				ok = false;
 			else
 			{
-				log::error("%s\n", why.c_str());
-				ok = false;
+				TextWriter mf;
+				if (mf.open(txt_path, &why))
+				{
+					dump_model_text(mf, b);
+					ok = close_text(mf) && ok;
+				}
+				else
+				{
+					log::error("%s\n", why.c_str());
+					ok = false;
+				}
 			}
 		}
 		if (b.model_ok)
@@ -3186,16 +3332,22 @@ bool default_dumpbaf(const std::string& szfile, const std::vector<uint8_t>& data
 		}
 		if (opts.debug_dumps)
 		{
-			TextWriter mf;
-			if (mf.open(path + ".txt", &why))
-			{
-				dump_key_text(mf, b, k);
-				ok = close_text(mf) && ok;
-			}
+			std::string txt_path;
+			if (!out_path(szdump, k.name + ".txt", szfile, txt_path))
+				ok = false;
 			else
 			{
-				log::error("%s\n", why.c_str());
-				ok = false;
+				TextWriter mf;
+				if (mf.open(txt_path, &why))
+				{
+					dump_key_text(mf, b, k);
+					ok = close_text(mf) && ok;
+				}
+				else
+				{
+					log::error("%s\n", why.c_str());
+					ok = false;
+				}
 			}
 		}
 		const size_t model_nodes = b.model_parsed ? b.model.nodes.size() : 0;
@@ -3231,8 +3383,7 @@ bool default_dumpbaf(const std::string& szfile, const std::vector<uint8_t>& data
 
 } // namespace
 
-bool process_baf(const std::string& baf_path, const std::string& out_dir, const Options& opts,
-                 const Palette* fallback_palette)
+BafExtras BafExtras::from_options(const Options& opts, const jk::IndexSet* fallback_glow)
 {
 	BafExtras extras;
 	extras.draw_scale = opts.draw_scale;
@@ -3243,7 +3394,14 @@ bool process_baf(const std::string& baf_path, const std::string& out_dir, const 
 	// does the same for each model it re-roots (compute_model()).
 	extras.animated_radius = opts.radius.mode == RadiusMode::Animated ||
 		(opts.radius.mode == RadiusMode::Computed && opts.insert_offset.mode == InsertOffsetMode::Node0);
-	return process_baf(baf_path, out_dir, opts, fallback_palette, extras);
+	extras.fallback_glow = fallback_glow;
+	return extras;
+}
+
+bool process_baf(const std::string& baf_path, const std::string& out_dir, const Options& opts,
+                 const Palette* fallback_palette)
+{
+	return process_baf(baf_path, out_dir, opts, fallback_palette, BafExtras::from_options(opts));
 }
 
 bool process_baf(const std::string& baf_path, const std::string& out_dir, const Options& opts,

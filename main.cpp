@@ -16,6 +16,7 @@
 #include "baf.h"
 #include "image.h"
 #include "imuse.h"
+#include "jkout.h"
 #include "lab.h"
 #include "log.h"
 #include "options.h"
@@ -25,6 +26,7 @@
 
 #include <cstdio>
 #include <exception>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -52,7 +54,7 @@ struct CommandSpec
     const char* name;
     Command command;
     const char* args;
-    bool sound;  // new in the fork: decodes sound (--legacy has no original output to reproduce)
+    bool sound;  // decodes sound (--legacy has no original output to reproduce)
 };
 
 const CommandSpec kCommands[] = {
@@ -108,13 +110,14 @@ const char kCommandHelp[] =
     "  <NAME> and <name> are the file name up to its first '.', <file> the file name without\n"
     "  its extension. Levels found by a directory scan get <NAME> in upper case, as the\n"
     "  original's level list. In the OBJ/MTL file names, characters of <NAME> other than ASCII\n"
-    "  letters, digits, '_' and '-' become '_'. The sound commands are new in the fork: --legacy\n"
-    "  refuses them.\n"
+    "  letters, digits, '_', '-' and '.' become '_'. The sound commands are not in the original\n"
+    "  tool: --legacy refuses them.\n"
     "\n";
 
 const char kHelpNotes[] =
     "\n"
-    "Input files and folders are found ignoring case. With --legacy, \"all\" processes the 11\n"
+    "Disc subpaths are resolved ignoring case; for command-line file and folder paths, the\n"
+    "final path component is matched ignoring case. With --legacy, \"all\" processes the 11\n"
     "retail levels from the original's fixed list; otherwise it processes every *.B3D file in\n"
     "GAMEDATA/LEVEL. The original always waited for a key before exiting; this version waits\n"
     "only with --pause.\n";
@@ -317,7 +320,7 @@ unsigned process_level_dir(const std::string& level_dir, const std::string& leve
 
 // One BAF into `out_root`/<name>/, <name> = `file_name` up to its first '.'.
 bool process_one_baf(const std::string& baf_path, const std::string& file_name, const std::string& out_root,
-                     const Options& opts, const Palette* fallback)
+                     const Options& opts, const Palette* fallback, const jk::IndexSet* fallback_glow)
 {
     std::string dir, why;
     if (!platform::safe_output_path(out_root, stem(file_name), dir, &why)) {
@@ -326,18 +329,14 @@ bool process_one_baf(const std::string& baf_path, const std::string& file_name, 
     }
     if (!ensure_dir(dir))
         return false;
-    return process_baf(baf_path, dir, opts, fallback);
+    return process_baf(baf_path, dir, opts, fallback, BafExtras::from_options(opts, fallback_glow));
 }
 
-// Every *.baf file (any case; folders skipped, as the original) in `baf_dir`, in NTFS order.
-// Returns the number of BAFs that failed; `found` counts the BAFs attempted.
-unsigned process_baf_dir(const std::string& baf_dir, const std::string& out_root, const Options& opts,
-                         const Palette* fallback, unsigned& found)
+// Converts the selected BAF filenames in their supplied NTFS order.
+unsigned process_baf_files(const std::vector<std::string>& names, const std::string& baf_dir,
+                           const std::string& out_root, const Options& opts, const Palette* fallback,
+                           const jk::IndexSet* fallback_glow)
 {
-    found = 0;
-    std::vector<std::string> names;
-    if (!list_files(baf_dir, "*.baf", names))
-        return 1;
     unsigned failed = 0;
     std::set<std::string> used;
     for (const std::string& name : names) {
@@ -346,8 +345,7 @@ unsigned process_baf_dir(const std::string& baf_dir, const std::string& out_root
         if (!used.insert(upper_ascii(stem(name))).second)
             log::warn("%s: shares the output folder %s/ with another BAF; files may be overwritten\n",
                       baffile.c_str(), stem(name).c_str());
-        found++;
-        if (!process_one_baf(baffile, name, out_root, opts, fallback))
+        if (!process_one_baf(baffile, name, out_root, opts, fallback, fallback_glow))
             failed++;
     }
     return failed;
@@ -409,14 +407,15 @@ bool extract_disc_lab(const std::string& disc_root, const std::string& dump_root
 }
 
 int run_all(const std::string& disc_root, const std::string& dump_root, const Options& opts,
-            const Palette* fallback)
+            const Palette* fallback, const jk::IndexSet* fallback_glow)
 {
-    const std::string big_z = platform::resolve_ci(disc_root, "GAMEDATA/GOBS/BIG.Z");
+    const std::string disc = platform::find_ci(disc_root);
+    const std::string big_z = platform::resolve_ci(disc, "GAMEDATA/GOBS/BIG.Z");
     if (!platform::is_file(big_z)) {
         log::error("Could not find: %s\n", big_z.c_str());
         return kExitFatal;
     }
-    log::info("Install disc: %s\n", disc_root.c_str());
+    log::info("Install disc: %s\n", disc.c_str());
 
     log::info("Dump directory: %s\n", dump_root.c_str());
     {
@@ -442,6 +441,7 @@ int run_all(const std::string& disc_root, const std::string& dump_root, const Op
     // BIG.Z -> <dump>/big.lab -> <dump>/biglab/. If big.lab cannot be extracted, biglab/ and
     // BAF/ are skipped (the original stopped the run) and the other stages still run.
     const std::string biglab_dir = platform::path_join(dump_root, "biglab");
+    std::map<std::string, std::string> members;
     bool have_biglab = ensure_dir(biglab_dir);
     if (!have_biglab)
         failed++;
@@ -460,7 +460,7 @@ int run_all(const std::string& disc_root, const std::string& dump_root, const Op
     } else {
         if (have_biglab) {
             log::info("Extract big.lab to: %s...\n", biglab_dir.c_str());
-            if (!extract_lab(big_lab, biglab_dir, opts))
+            if (!extract_lab(big_lab, biglab_dir, opts, &members))
                 failed++;
         }
         if (!opts.keep_decompressed) {
@@ -470,15 +470,15 @@ int run_all(const std::string& disc_root, const std::string& dump_root, const Op
         }
     }
 
-    if (!extract_disc_lab(disc_root, dump_root, "GAMEDATA/GOBS/LOCALIZE.LAB", "LOCALIZE.LAB", "localizelab", opts))
+    if (!extract_disc_lab(disc, dump_root, "GAMEDATA/GOBS/LOCALIZE.LAB", "LOCALIZE.LAB", "localizelab", opts))
         failed++;
-    if (!extract_disc_lab(disc_root, dump_root, "GAMEDATA/GOBS/VOICE.LAB", "VOICE.LAB", "voicelab", opts))
+    if (!extract_disc_lab(disc, dump_root, "GAMEDATA/GOBS/VOICE.LAB", "VOICE.LAB", "voicelab", opts))
         failed++;
 
     // Music (default mode): MUSIC or GAMEDATA/MUSIC -> <dump>/music/, only when the disc has it.
     // --legacy pins --sound none: the original never read the music.
     if (opts.sound == SoundMode::Wav) {
-        const std::string music_dir = find_music_dir(disc_root);
+        const std::string music_dir = find_music_dir(disc);
         if (music_dir.empty()) {
             log::verbose("No music folder (MUSIC or GAMEDATA/MUSIC) on the disc\n");
         } else {
@@ -498,7 +498,7 @@ int run_all(const std::string& disc_root, const std::string& dump_root, const Op
     // Levels -> <dump>/LEVEL/<NAME>/
     {
         const std::string level_root = platform::path_join(dump_root, "LEVEL");
-        const std::string level_dir = platform::resolve_ci(disc_root, "GAMEDATA/LEVEL");
+        const std::string level_dir = platform::resolve_ci(disc, "GAMEDATA/LEVEL");
         if (!ensure_dir(level_root)) {
             failed++;
         } else if (opts.legacy) {
@@ -520,8 +520,12 @@ int run_all(const std::string& disc_root, const std::string& dump_root, const Op
         if (!ensure_dir(baf_root)) {
             failed++;
         } else {
-            unsigned found = 0;
-            failed += process_baf_dir(biglab_dir, baf_root, opts, fallback, found);
+            std::vector<std::string> names;
+            for (const auto& member : members)
+                if (platform::glob_match_ci("*.baf", member.second.c_str()))
+                    names.push_back(member.second);
+            // The map keys already use the folded ASCII order used by directory scans.
+            failed += process_baf_files(names, biglab_dir, baf_root, opts, fallback, fallback_glow);
         }
     }
 
@@ -570,27 +574,31 @@ int run_b3dall(const std::string& input, const std::string& out_dir, const Optio
     return failed ? kExitErrors : kExitOk;
 }
 
-int run_baf(const std::string& input, const std::string& out_dir, const Options& opts, const Palette* fallback)
+int run_baf(const std::string& input, const std::string& out_dir, const Options& opts, const Palette* fallback,
+            const jk::IndexSet* fallback_glow)
 {
     const std::string path = input_file(input);
     if (path.empty() || !prepare_out_dir(out_dir))
         return kExitFatal;
-    return process_one_baf(path, platform::base_name(input), out_dir, opts, fallback) ? kExitOk : kExitErrors;
+    return process_one_baf(path, platform::base_name(input), out_dir, opts, fallback, fallback_glow) ? kExitOk
+                                                                                                      : kExitErrors;
 }
 
-int run_bafall(const std::string& input, const std::string& out_dir, const Options& opts, const Palette* fallback)
+int run_bafall(const std::string& input, const std::string& out_dir, const Options& opts, const Palette* fallback,
+               const jk::IndexSet* fallback_glow)
 {
     const std::string dir = input_dir(input);
     if (dir.empty() || !prepare_out_dir(out_dir))
         return kExitFatal;
     log::info("Processing .BAF files...\n");
-    unsigned found = 0;
-    const unsigned failed = process_baf_dir(dir, out_dir, opts, fallback, found);
-    if (found == 0 && failed == 0) {
+    std::vector<std::string> names;
+    if (!list_files(dir, "*.baf", names))
+        return kExitErrors;
+    if (names.empty()) {
         log::error("%s: no *.BAF files found\n", dir.c_str());
         return kExitFatal;
     }
-    return failed ? kExitErrors : kExitOk;
+    return process_baf_files(names, dir, out_dir, opts, fallback, fallback_glow) ? kExitErrors : kExitOk;
 }
 
 int run_wv(const std::string& input, const std::string& out_dir, const Options& opts)
@@ -633,16 +641,16 @@ int run_imuse(const std::string& input, const std::string& out_dir, const Option
 }
 
 int run_command(Command command, const std::string& input, const std::string& out_dir, const Options& opts,
-                const Palette* fallback)
+                const Palette* fallback, const jk::IndexSet* fallback_glow)
 {
     switch (command) {
-    case Command::All: return run_all(input, out_dir, opts, fallback);
+    case Command::All: return run_all(input, out_dir, opts, fallback, fallback_glow);
     case Command::Z: return run_z(input, out_dir, opts);
     case Command::Lab: return run_lab(input, out_dir, opts);
     case Command::B3d: return run_b3d(input, out_dir, opts);
     case Command::B3dAll: return run_b3dall(input, out_dir, opts);
-    case Command::Baf: return run_baf(input, out_dir, opts, fallback);
-    case Command::BafAll: return run_bafall(input, out_dir, opts, fallback);
+    case Command::Baf: return run_baf(input, out_dir, opts, fallback, fallback_glow);
+    case Command::BafAll: return run_bafall(input, out_dir, opts, fallback, fallback_glow);
     case Command::Wv: return run_wv(input, out_dir, opts);
     case Command::Imc: return run_imc(input, out_dir, opts);
     case Command::Music: return run_music(input, out_dir, opts);
@@ -659,7 +667,7 @@ int main(int argc, char* argv[])
     std::string err;
     const bool parsed = parse_args(argc, argv, args, err);
     // opts.pause is set only by --pause: the original always waited for a key, which blocked
-    // scripts; the fork waits only when asked to.
+    // scripts; this version waits only when asked to.
     Options& opts = args.opts;
     log::set_verbosity(opts.verbose);
     const std::string prog = program_name(argc, argv);
@@ -696,8 +704,8 @@ int main(int argc, char* argv[])
             return finish(kExitFatal, opts);
         }
         if (command->sound && opts.legacy) {
-            log::error("--legacy reproduces the original program's output; the %s command is new in the fork and has "
-                       "none\n",
+            log::error("--legacy reproduces the original program's output; the %s command was not in the original "
+                       "tool and has none\n",
                        command->name);
             print_short_usage(prog);
             return finish(kExitFatal, opts);
@@ -709,7 +717,7 @@ int main(int argc, char* argv[])
         }
     } else if (pos.size() == 2) {
         const CommandSpec* named = find_command(pos[0]);
-        if (named && !platform::is_dir(pos[0])) {
+        if (named && !platform::is_dir(platform::find_ci(pos[0]))) {
             log::error("%s needs two arguments: %s %s\n", named->name, named->name, named->args);
             print_short_usage(prog);
             return finish(kExitFatal, opts);
@@ -736,16 +744,23 @@ int main(int argc, char* argv[])
     try {
         // --palette is loaded before any work starts; a bad file is fatal.
         Palette palette;
+        jk::IndexSet palette_glow;
         const Palette* fallback = nullptr;
+        const jk::IndexSet* fallback_glow = nullptr;
         if (!opts.palette.empty()) {
+            const std::string pal_path = platform::find_ci(opts.palette);
             std::string why;
-            if (!load_palette_file(opts.palette, palette, &why)) {
+            if (!load_palette_file(pal_path, palette, &why)) {
                 log::error("%s\n", why.c_str());
                 return finish(kExitFatal, opts);
             }
             fallback = &palette;
+            jk::Cmp cmp;
+            if (jk::read_cmp(pal_path, cmp, nullptr))
+                palette_glow = jk::glow_indices(cmp);
+            fallback_glow = &palette_glow;
         }
-        code = run_command(command->command, input, out_dir, opts, fallback);
+        code = run_command(command->command, input, out_dir, opts, fallback, fallback_glow);
     } catch (const std::exception& e) {
         log::error("fatal: %s\n", e.what());
         code = kExitFatal;

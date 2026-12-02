@@ -32,7 +32,7 @@ const char kTagTex[] = "B3D_TEX ";
 const char kTagAmap[] = "B3D_AMAP";
 const char kTagEnd1[] = "B3D_END1";
 
-// Thresholds of the orientation rule and the normal fallback (fork decisions; no retail polygon
+// Thresholds of the orientation rule and the normal fallback (no retail polygon
 // lies near any of them).
 const double kNormalMinLength = 1e-6;    // a shorter stored normal is not used
 const double kNewellMinLength = 1e-12;   // a polygon with a shorter Newell normal has no area
@@ -210,6 +210,9 @@ B3dGeometry b3d_decode_geometry(const uint8_t* image, size_t size, const std::st
     const uint32_t num_vertices = field(kB3dHdrNumVertices);
     const uint32_t num_mappings = field(kB3dHdrNumMappings);
     const uint32_t num_textures = field(kB3dHdrNumTextures);
+    if (num_textures > (uint32_t)kB3dMaxTextures)
+        fail(name, header_field_offset(kB3dHdrNumTextures),
+             format("texture count %u exceeds the limit %d", num_textures, kB3dMaxTextures));
     const uint32_t num_movers = field(kB3dHdrNumMovers);
     const uint32_t mover_version = field(kB3dHdrMoverVersion);
 
@@ -298,6 +301,9 @@ B3dGeometry b3d_decode_geometry(const uint8_t* image, size_t size, const std::st
             t.width = r.i32();
             t.height = r.i32();
             t.palette = r.i32();
+            if (t.palette < 0 || (uint32_t)t.palette >= num_palettes)
+                r.fail_at(at + 8, format("texture %u: palette %d, but the level has %u palette(s)", i, t.palette,
+                                         num_palettes));
             r.skip(4);  // reserved
             const int64_t texels = (int64_t)t.width * t.height;
             if (t.width <= 0 || t.height <= 0 || texels > kB3dGeomMaxTexels)
@@ -772,7 +778,7 @@ bool b3d_export_geometry(const std::vector<uint8_t>& image, const std::string& n
     const std::string stem = b3d_obj_name(level_name);
     if (stem != level_name)
         log::info("%s: the level geometry files are named %s.obj and %s.mtl (in their names, characters other "
-                  "than ASCII letters, digits, '_' and '-' become '_')\n",
+                  "than ASCII letters, digits, '_', '-' and '.' become '_')\n",
                   name.c_str(), stem.c_str(), stem.c_str());
     std::string obj, mtl;
     B3dObjStats st;
@@ -791,11 +797,11 @@ bool b3d_export_geometry(const std::vector<uint8_t>& image, const std::string& n
         return false;
     }
     log::verbose("dumping: %s...\n", obj_path.c_str());
-    if (!write_text_file(obj_path, obj, &why) || !write_text_file(mtl_path, mtl, &why)) {
+    if (!platform::write_file_pair(obj_path, mtl_path,
+            [&](const std::string& staged_obj, const std::string& staged_mtl, std::string& err) {
+                return write_text_file(staged_obj, obj, &err) && write_text_file(staged_mtl, mtl, &err);
+            }, why)) {
         log::error("%s\n", why.c_str());
-        std::string ignored;
-        platform::remove_file(obj_path, &ignored);  // no OBJ without its MTL
-        platform::remove_file(mtl_path, &ignored);
         return false;
     }
     log::info("%s: %llu vertices, %llu faces (%llu triangles, %llu quads); %llu moving in %llu object(s), %llu "

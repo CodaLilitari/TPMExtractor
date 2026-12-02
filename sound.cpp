@@ -482,7 +482,7 @@ ImcTrack imc_decode(const uint8_t* data, size_t size, const std::string& name)
     if (stored_at != size)
         r.fail_at((size_t)stored_at, format("%llu bytes after the last block (the block sizes add up to %llu bytes)",
                                             (unsigned long long)(size - stored_at), (unsigned long long)stored_at));
-    uint32_t header_bytes = 0;
+    uint64_t header_bytes = 0;
     uint64_t audio_bytes = 0;
     bool seen_vima = false;
     for (uint32_t i = 0; i < n; i++) {
@@ -505,11 +505,12 @@ ImcTrack imc_decode(const uint8_t* data, size_t size, const std::string& name)
     // The iMUS header: the raw blocks, which lie one after another from data0.
     ImcTrack t;
     t.blocks = n;
-    BinReader hr(data + data0, header_bytes, name, data0);
+    BinReader hr(data + data0, (size_t)header_bytes, name, data0);
     if (!hr.peek_tag("iMUS"))
         hr.fail("no \"iMUS\" header in the raw blocks");
     if (header_bytes < kImusFirstEvent)
-        hr.fail_at(header_bytes, format("the iMUS header ends after %u bytes, before its map", header_bytes));
+        hr.fail_at((size_t)header_bytes,
+                   format("the iMUS header ends after %llu bytes, before its map", (unsigned long long)header_bytes));
     if (!tag_at(hr, 8, "MAP "))
         hr.fail_at(8, "no \"MAP \" after the iMUS header");
     hr.seek(12);
@@ -517,8 +518,8 @@ ImcTrack imc_decode(const uint8_t* data, size_t size, const std::string& name)
     if (map_size > kImusMaxMapBytes)
         hr.fail_at(12, format("a map of %u bytes; the game takes at most %u", map_size, kImusMaxMapBytes));
     if ((uint64_t)map_size + kImusHeaderExtra > header_bytes)
-        hr.fail_at(12, format("the map (%u bytes) and the DATA chunk run past the %u bytes of the raw blocks", map_size,
-                              header_bytes));
+        hr.fail_at(12, format("the map (%u bytes) and the DATA chunk run past the %llu bytes of the raw blocks",
+                              map_size, (unsigned long long)header_bytes));
     const size_t data_at = kImusFirstEvent + (size_t)map_size;
     if (!tag_at(hr, data_at, "DATA"))
         hr.fail_at(data_at, "no \"DATA\" chunk after the map");
@@ -526,8 +527,8 @@ ImcTrack imc_decode(const uint8_t* data, size_t size, const std::string& name)
     t.data_bytes = be32(hr);
     t.header_bytes = map_size + kImusHeaderExtra;
     if (t.header_bytes != header_bytes)
-        hr.fail_at(data_at, format("the audio starts at byte %u of the stream, but the raw blocks hold %u bytes",
-                                   t.header_bytes, header_bytes));
+        hr.fail_at(data_at, format("the audio starts at byte %u of the stream, but the raw blocks hold %llu bytes",
+                                   t.header_bytes, (unsigned long long)header_bytes));
     t.events = read_events(hr, data_at);
     check_events(hr, t, name);
     if (t.data_bytes % (uint32_t)t.frame_bytes)
@@ -612,21 +613,17 @@ bool process_imc(const std::string& imc_path, const std::string& file_name, cons
         log::error("%s\n", e.what());
         return false;
     }
-    if (!write_wav(wav_path, t.rate, t.channels, t.samples, &why)) {
+    auto write_outputs = [&](const std::string& wav, const std::string& map, std::string& err) {
+        if (!write_wav(wav, t.rate, t.channels, t.samples, &err))
+            return false;
+        TextWriter w;
+        if (!w.open(map, &err))
+            return false;
+        w.write(imc_map_text(t, file_name));
+        return w.close(&err);
+    };
+    if (!platform::write_file_pair(wav_path, map_path, write_outputs, why)) {
         log::error("%s\n", why.c_str());
-        return false;
-    }
-    TextWriter w;
-    if (!w.open(map_path, &why)) {
-        log::error("%s\n", why.c_str());
-        platform::remove_file(wav_path);
-        return false;
-    }
-    w.write(imc_map_text(t, file_name));
-    if (!w.close(&why)) {
-        log::error("%s\n", why.c_str());
-        platform::remove_file(map_path);
-        platform::remove_file(wav_path);
         return false;
     }
     log::verbose("%s: %s %u Hz, %llu frames in %u blocks, %zu map events (%u escapes, %u clamps)\n",
